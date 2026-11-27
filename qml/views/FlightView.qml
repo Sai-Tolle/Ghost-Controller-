@@ -271,6 +271,35 @@ Item {
                     }
                 }
             }
+            Item {
+                visible: root.tm.connected && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                width: visible ? Math.max(92, rngCol.implicitWidth + 32) : 0
+                height: 52
+                Rectangle {
+                    width: 1; height: 26
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Token.color_ui_line
+                }
+                Column {
+                    id: rngCol
+                    anchors.centerIn: parent
+                    spacing: 1
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "AGL"
+                        font.pixelSize: 11
+                        color: Token.color_ui_textDim
+                    }
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                              ? Number(root.tm.rangefinder_m).toFixed(2) + " m" : "—"
+                        font.features: { "tnum": 1 }
+                        font.pixelSize: 17; font.weight: Font.DemiBold
+                        color: root.tm.rangefinder_ok ? Token.color_ui_text : Token.color_status_warn
+                    }
+                }
+            }
         }
     }
 

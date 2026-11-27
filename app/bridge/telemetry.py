@@ -48,6 +48,17 @@ _FRAME_DEFAULTS: dict = {
     "battery_crit": 15.0,
     "course": None,          # GPS course over ground while moving (deg) or None
     "alt_msl": None,
+    # GPS-denied / FlowRange telemetry
+    "nav_source": "NONE",    # "GPS" | "GPS+FLOW" | "FLOW+RNG" | "FLOW" | "LOCAL" | "NONE"
+    "flow_quality": -1,      # 0..255 (-1 = no optical flow sensor)
+    "flow_x": None,
+    "flow_y": None,
+    "rangefinder_m": None,   # downward rangefinder distance (m)
+    "rangefinder_ok": False,
+    "local_x": None,         # LOCAL_POSITION_NED.x (N, m)
+    "local_y": None,         # LOCAL_POSITION_NED.y (E, m)
+    "local_z": None,         # LOCAL_POSITION_NED.z (D, m)
+    "local_pos_ok": False,
 }
 
 
@@ -80,10 +91,17 @@ def derive_alerts(frame: dict) -> list[dict]:
     elif 0 <= pct < warn:
         alerts.append({"id": "batt-low", "level": "warn",
                        "text": f"Battery low {pct:.0f}%"})
-    if frame["gps_fix"] <= 1:       # 0 = no GPS, 1 = no fix (was only 0)
-        alerts.append({"id": "gps-nofix", "level": "warn", "text": "No GPS fix"})
-    elif frame["gps_fix"] < 3:
+    nav_src = str(frame.get("nav_source") or "NONE")
+    flow_q = int(frame.get("flow_quality", -1) if frame.get("flow_quality") is not None else -1)
+    local_ok = bool(frame.get("local_pos_ok", False))
+    flow_nav = nav_src in ("FLOW", "FLOW+RNG", "LOCAL") and local_ok
+    if frame["gps_fix"] <= 1 and not flow_nav:
+        alerts.append({"id": "gps-nofix", "level": "warn", "text": "No GPS / Flow lock"})
+    elif 1 < frame["gps_fix"] < 3 and not flow_nav:
         alerts.append({"id": "gps-2d", "level": "warn", "text": "GPS 2D fix only"})
+    if frame.get("armed") and nav_src in ("FLOW", "FLOW+RNG") and 0 <= flow_q < 30:
+        alerts.append({"id": "flow-weak", "level": "warn",
+                       "text": f"Weak optical flow (Q {flow_q})"})
     # rssi == 0 means the radio does not report a signal quality (e.g. USB
     # telemetry) — alerting "Weak signal 0%" on every such link was noise.
     if 0 < frame["rssi"] < 40:

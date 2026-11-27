@@ -11,6 +11,9 @@ Item {
     readonly property bool linked: tm.connected
     readonly property int fixType: tm.gps_fix
     readonly property int sats: tm.sats
+    readonly property string navSource: tm.nav_source || "NONE"
+    readonly property int flowQuality: tm.flow_quality !== undefined ? tm.flow_quality : -1
+    readonly property bool flowNavActive: linked && fixType < 3 && (navSource === "FLOW+RNG" || navSource === "FLOW" || navSource === "LOCAL")
     readonly property var fixLabels: [
         { label: "No GPS", tone: "dim" }, { label: "No Fix", tone: "bad" },
         { label: "2D Fix", tone: "warn" }, { label: "3D Fix", tone: "ok" },
@@ -20,6 +23,7 @@ Item {
     readonly property var fix: fixLabels[Math.max(0, Math.min(fixType, fixLabels.length - 1))]
     readonly property string tone: !linked ? "dim"
                                  : (fix.tone === "ok" || fix.tone === "info") && sats >= 6 ? fix.tone
+                                 : flowNavActive ? ((flowQuality >= 30 || flowQuality < 0) ? "info" : "warn")
                                  : fix.tone === "bad" || fix.tone === "dim" ? "bad"
                                  : "warn"
     function toneColor(t) {
@@ -52,27 +56,38 @@ Item {
             SignalBars {
                 anchors.verticalCenter: parent.verticalCenter
                 tone: root.accent
-                level: root.linked && root.fixType >= 3 ? Math.min(5, Math.floor(root.sats / 4)) : 0
+                level: !root.linked ? 0
+                     : root.fixType >= 3 ? Math.min(5, Math.floor(root.sats / 4))
+                     : root.flowNavActive ? (root.flowQuality >= 0 ? Math.max(1, Math.min(5, Math.round(root.flowQuality / 51))) : 3)
+                     : 0
             }
             Column {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
                 Text {
-                    text: "GPS · " + (root.linked ? root.fix.label : "—")
+                    text: !root.linked ? "NAV · —"
+                        : root.flowNavActive ? ("NAV · " + root.navSource)
+                        : ("GPS · " + root.fix.label)
                     font.pixelSize: 11
-                    color: root.tone === "bad" || root.tone === "warn" ? root.accent : Token.color_ui_textDim
+                    color: root.tone === "bad" || root.tone === "warn" || root.flowNavActive ? root.accent : Token.color_ui_textDim
                 }
                 Row {
                     spacing: 6
                     Text {
-                        text: root.linked ? root.sats + " sats" : "–"
+                        text: !root.linked ? "–"
+                            : root.flowNavActive
+                              ? ((root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                                  ? ("RNG " + Number(root.tm.rangefinder_m).toFixed(2) + "m")
+                                  : "Local NED")
+                                 + (root.flowQuality >= 0 ? (" · Q" + root.flowQuality) : ""))
+                            : (root.sats + " sats")
                         font.features: { "tnum": 1 }
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
                         color: root.linked ? Token.color_ui_text : Token.color_text_muted
                     }
                     Text {
-                        visible: root.linked && root.tm.hdop !== null && root.tm.hdop !== undefined
+                        visible: root.linked && !root.flowNavActive && root.tm.hdop !== null && root.tm.hdop !== undefined
                         anchors.verticalCenter: parent.verticalCenter
                         text: "HDOP " + Number(root.tm.hdop).toFixed(1)
                         font.pixelSize: 11
@@ -163,7 +178,7 @@ Item {
                 width: parent.width; height: 28
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "GPS"
+                    text: "Navigation"
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                     color: Token.color_ui_text
@@ -176,12 +191,25 @@ Item {
                     Text {
                         id: badge
                         anchors.centerIn: parent
-                        text: root.linked ? root.fix.label : "No Link"
+                        text: !root.linked ? "No Link" : root.flowNavActive ? root.navSource : root.fix.label
                         font.pixelSize: 11; font.weight: Font.DemiBold
                         color: root.accent
                     }
                 }
             }
+            Rule {}
+            Line { label: "Nav Source"; value: root.linked ? root.navSource : "–"; valueColor: root.accent }
+            Line { label: "Rangefinder"; value: root.linked && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                   ? (Number(root.tm.rangefinder_m).toFixed(2) + " m") : "–"
+                   valueColor: !root.linked || root.tm.rangefinder_m === null ? Token.color_text_muted
+                             : root.tm.rangefinder_ok ? Token.color_status_ok : Token.color_status_warn }
+            Line { label: "Optical Flow"; value: root.linked && root.flowQuality >= 0 ? ("Q " + root.flowQuality + " / 255") : "–"
+                   valueColor: !root.linked || root.flowQuality < 0 ? Token.color_text_muted
+                             : root.flowQuality >= 100 ? Token.color_status_ok
+                             : root.flowQuality >= 30 ? Token.color_status_warn : Token.color_status_danger }
+            Line { label: "Local NED"; value: root.linked && root.tm.local_x !== null && root.tm.local_x !== undefined
+                   ? (Number(root.tm.local_x).toFixed(1) + ", " + Number(root.tm.local_y).toFixed(1) + ", " + Number(root.tm.local_z).toFixed(1) + " m")
+                   : "–" }
             Rule {}
             Line { label: "Fix Type"; value: root.linked ? root.fix.label : "–"; valueColor: root.accent }
             Line { label: "Satellites"; value: root.linked ? String(root.sats) : "–"

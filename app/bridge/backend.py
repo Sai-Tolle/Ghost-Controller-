@@ -145,6 +145,11 @@ class BackendRuntimeSource:
         gps = data.get("gps_raw") or {}
         sig = data.get("signal") or {}
         vel = data.get("velocity") or {}
+        flow = data.get("optical_flow") or {}
+        rf = data.get("rangefinder") or {}
+        lpos = data.get("local_position") or {}
+        est = data.get("estimator") or {}
+        nav = data.get("nav") or {}
 
         yaw_deg = (math.degrees(att.get("yaw", 0.0)) % 360.0) if att else 0.0
         cog = gps.get("cog")
@@ -186,7 +191,21 @@ class BackendRuntimeSource:
             "ready": bool(self._health.get("ready", False)),
             "health_reason": self._health.get("reason", "INIT"),
             "health_message": self._health.get("message", ""),
-            "extra": {"battery": bat, "gps_raw": gps, "signal": sig, "velocity": vel},
+            "nav_source": str(nav.get("source") or ("GPS" if int(gps.get("fix_type", 0) or 0) >= 3 else "NONE")),
+            "flow_quality": int(flow["quality"]) if flow.get("quality") is not None else -1,
+            "flow_x": flow.get("flow_x"),
+            "flow_y": flow.get("flow_y"),
+            "rangefinder_m": rf.get("distance_m") if rf else None,
+            "rangefinder_ok": bool(rf.get("valid", False)) if rf else False,
+            "local_x": lpos.get("x"),
+            "local_y": lpos.get("y"),
+            "local_z": lpos.get("z"),
+            "local_pos_ok": bool(nav.get("local_pos_ok", False)),
+            "extra": {
+                "battery": bat, "gps_raw": gps, "signal": sig, "velocity": vel,
+                "optical_flow": flow, "rangefinder": rf,
+                "local_position": lpos, "estimator": est, "nav": nav,
+            },
         }
 
 

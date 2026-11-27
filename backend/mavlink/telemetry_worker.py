@@ -8,14 +8,16 @@ from mavlink.battery_policy import battery_policy
 # MODE REQUIREMENTS
 _RC_MODES_PX4 = {"MANUAL", "STABILIZED", "ACRO", "RATTITUDE", "ALTCTL"}
 _GPS_MODES_PX4 = {
-    "POSCTL", "LOITER", "MISSION", "RTL", "RTGS",
-    "TAKEOFF", "LAND", "FOLLOW_ME", "PRECLAND", "AUTO_READY",
+    "LOITER", "MISSION", "RTL", "RTGS", "FOLLOW_ME", "PRECLAND", "AUTO_READY", "GUIDED",
 }
+_LOCAL_POS_MODES_PX4 = {"POSCTL", "POS_SLOW", "GUIDED_NOGPS", "TRACEBACK", "TAKEOFF", "LAND"}
 _RC_MODES_ARDUCOPTER = {"STABILIZE", "ACRO", "ALT_HOLD", "DRIFT", "SPORT"}
-_GPS_MODES_ARDUCOPTER = {"LOITER", "AUTO", "RTL", "CIRCLE", "LAND", "POSHOLD"}
+_GPS_MODES_ARDUCOPTER = {"LOITER", "AUTO", "RTL", "CIRCLE", "LAND", "POSHOLD", "GUIDED"}
+_LOCAL_POS_MODES_ARDUCOPTER = {"GUIDED_NOGPS"}
 
 UINT16_MAX = 65535
 VELOCITY_STALE_S = 2.0      # EKF/VFR velocity older than this is dropped
+SENSOR_STALE_S = 2.5        # flow / rangefinder / local_position staleness
 KILL_MIN_ALT_M = 1.0        # armed->disarmed above this AGL is a mid-air cut
 KILL_GROUND_CLEAR_S = 5.0   # disarmed + on the ground this long => kill state clears
 
@@ -33,6 +35,14 @@ def requires_gps(mode: str, autopilot: str = "PX4") -> bool:
         return mode in _GPS_MODES_PX4
     elif autopilot == "ArduPilot":
         return mode in _GPS_MODES_ARDUCOPTER
+    return False
+
+
+def requires_local_pos(mode: str, autopilot: str = "PX4") -> bool:
+    if autopilot == "PX4":
+        return mode in _LOCAL_POS_MODES_PX4
+    elif autopilot == "ArduPilot":
+        return mode in _LOCAL_POS_MODES_ARDUCOPTER
     return False
 
 
@@ -76,9 +86,17 @@ def telemetry_worker(
     state: Dict[str, Optional[Dict[str, Any]]] = {
         "attitude": None, "position": None, "battery": None, "heartbeat": None,
         "gps_raw": None, "signal": None, "velocity": None,
+        "optical_flow": None, "rangefinder": None, "local_position": None,
+        "estimator": None, "nav": None,
     }
     stamps: Dict[str, float] = {}   # monotonic time of last update per key
     ekf_velocity_ts = 0.0
+    optical_flow_ts = 0.0
+    rangefinder_ts = 0.0
+    local_pos_ts = 0.0
+    estimator_ts = 0.0
+    global_pos_ts = 0.0
+    has_downward_rangefinder = False
 
     health_state = {"ready": False, "reason": "INIT", "message": "Initializing..."}
 
@@ -129,7 +147,15 @@ def telemetry_worker(
 
     def rel_alt() -> float:
         pos = state.get("position")
-        return float(pos["alt"]) if pos and pos.get("alt") is not None else 0.0
+        if pos and pos.get("alt") is not None:
+            return float(pos["alt"])
+        lpos = state.get("local_position")
+        if lpos and lpos.get("alt") is not None:
+            return float(lpos["alt"])
+        rf = state.get("rangefinder")
+        if rf and rf.get("valid") and rf.get("distance_m") is not None:
+            return float(rf["distance_m"])
+        return 0.0
 
     while True:
         try:
@@ -187,6 +213,7 @@ def telemetry_worker(
                 "alt_msl": msg.alt / 1000.0,
                 "hdg": (msg.hdg / 100.0) if msg.hdg != UINT16_MAX else prev.get("hdg"),
             }
+            global_pos_ts = mono
 
         elif msg_type == "SYS_STATUS":
             previous = state["battery"] or {}
@@ -296,8 +323,101 @@ def telemetry_worker(
                 "vertical": round(-vz, 2),
                 "source": "EKF",
             }
+            state["local_position"] = {
+                "x": round(float(msg.x), 3),
+                "y": round(float(msg.y), 3),
+                "z": round(float(msg.z), 3),
+                "alt": round(float(-msg.z), 2),
+            }
             ekf_velocity_ts = mono
+            local_pos_ts = mono
             stamps["velocity"] = mono
+
+        elif msg_type == "OPTICAL_FLOW_RAD":
+            quality = int(getattr(msg, "quality", 0) or 0)
+            dt_s = (getattr(msg, "integration_time_us", 0) or 0) / 1e6
+            ix = float(getattr(msg, "integrated_x", 0.0) or 0.0)
+            iy = float(getattr(msg, "integrated_y", 0.0) or 0.0)
+            dist = float(getattr(msg, "distance", -1.0) or -1.0)
+            state["optical_flow"] = {
+                "quality": quality,
+                "flow_x": round(ix / dt_s, 3) if dt_s > 0 else 0.0,
+                "flow_y": round(iy / dt_s, 3) if dt_s > 0 else 0.0,
+                "distance_m": round(dist, 2) if dist > 0 else None,
+                "source": "OPTICAL_FLOW_RAD",
+            }
+            optical_flow_ts = mono
+            if dist > 0 and (mono - rangefinder_ts > SENSOR_STALE_S or state.get("rangefinder") is None):
+                state["rangefinder"] = {
+                    "distance_m": round(dist, 2),
+                    "min_m": 0.0,
+                    "max_m": 0.0,
+                    "quality": quality,
+                    "valid": True,
+                    "orientation": 25,
+                    "source": "OPTICAL_FLOW_RAD",
+                }
+                rangefinder_ts = mono
+
+        elif msg_type == "OPTICAL_FLOW":
+            quality = int(getattr(msg, "quality", 0) or 0)
+            dist = float(getattr(msg, "ground_distance", -1.0) or -1.0)
+            state["optical_flow"] = {
+                "quality": quality,
+                "flow_x": round(float(getattr(msg, "flow_comp_m_x", 0.0) or 0.0), 3),
+                "flow_y": round(float(getattr(msg, "flow_comp_m_y", 0.0) or 0.0), 3),
+                "distance_m": round(dist, 2) if dist > 0 else None,
+                "source": "OPTICAL_FLOW",
+            }
+            optical_flow_ts = mono
+            if dist > 0 and (mono - rangefinder_ts > SENSOR_STALE_S or state.get("rangefinder") is None):
+                state["rangefinder"] = {
+                    "distance_m": round(dist, 2),
+                    "min_m": 0.0,
+                    "max_m": 0.0,
+                    "quality": quality,
+                    "valid": True,
+                    "orientation": 25,
+                    "source": "OPTICAL_FLOW",
+                }
+                rangefinder_ts = mono
+
+        elif msg_type == "DISTANCE_SENSOR":
+            orientation = int(getattr(msg, "orientation", 0) or 0)
+            if orientation == 25:
+                has_downward_rangefinder = True
+            if not has_downward_rangefinder or orientation == 25:
+                cur = int(getattr(msg, "current_distance", 0) or 0)
+                min_d = int(getattr(msg, "min_distance", 0) or 0)
+                max_d = int(getattr(msg, "max_distance", 0) or 0)
+                valid = (cur > 0) and (min_d <= cur <= max_d if max_d > min_d > 0 else True)
+                sq = int(getattr(msg, "signal_quality", -1) if getattr(msg, "signal_quality", None) is not None else -1)
+                state["rangefinder"] = {
+                    "distance_m": round(cur / 100.0, 2),
+                    "min_m": round(min_d / 100.0, 2),
+                    "max_m": round(max_d / 100.0, 2),
+                    "quality": sq,
+                    "valid": valid,
+                    "orientation": orientation,
+                    "source": "DISTANCE_SENSOR",
+                }
+                rangefinder_ts = mono
+
+        elif msg_type == "ESTIMATOR_STATUS":
+            flags = int(getattr(msg, "flags", 0) or 0)
+            state["estimator"] = {
+                "flags": flags,
+                "attitude": bool(flags & 1),
+                "vel_horiz": bool(flags & 2),
+                "vel_vert": bool(flags & 4),
+                "pos_horiz_rel": bool(flags & 8),
+                "pos_horiz_abs": bool(flags & 16),
+                "pos_vert_abs": bool(flags & 32),
+                "pos_vert_agl": bool(flags & 64),
+                "pos_horiz_acc": round(float(getattr(msg, "pos_horiz_accuracy", 0.0) or 0.0), 2),
+                "pos_vert_acc": round(float(getattr(msg, "pos_vert_accuracy", 0.0) or 0.0), 2),
+            }
+            estimator_ts = mono
 
         elif msg_type == "VFR_HUD":
             # Fallback only while the EKF stream is absent *or has gone stale*
@@ -330,6 +450,51 @@ def telemetry_worker(
             vel = state.get("velocity")
             if vel and mono - stamps.get("velocity", mono) > VELOCITY_STALE_S:
                 state["velocity"] = None
+            if state.get("optical_flow") and mono - optical_flow_ts > SENSOR_STALE_S:
+                state["optical_flow"] = None
+            if state.get("rangefinder") and mono - rangefinder_ts > SENSOR_STALE_S:
+                state["rangefinder"] = None
+            if state.get("local_position") and mono - local_pos_ts > SENSOR_STALE_S:
+                state["local_position"] = None
+            if state.get("estimator") and mono - estimator_ts > SENSOR_STALE_S:
+                state["estimator"] = None
+
+            flow_s = state.get("optical_flow")
+            rf_s = state.get("rangefinder")
+            lpos_s = state.get("local_position")
+            est_s = state.get("estimator")
+
+            # Fallback relative altitude when GLOBAL_POSITION_INT is not streamed (e.g. GPS-denied SITL)
+            if (state.get("position") is None or mono - global_pos_ts > SENSOR_STALE_S) and (lpos_s or rf_s):
+                state["position"] = {
+                    "lat": None,
+                    "lon": None,
+                    "alt": rel_alt(),
+                    "alt_msl": None,
+                    "hdg": (state.get("position") or {}).get("hdg"),
+                }
+
+            flow_ok = bool(flow_s and flow_s.get("quality", 0) > 0)
+            rf_ok = bool(rf_s and rf_s.get("valid", False))
+            est_rel_ok = bool(est_s and (est_s.get("pos_horiz_rel") or est_s.get("vel_horiz")))
+            local_pos_ok = bool(lpos_s) and (est_s is None or est_rel_ok or est_s.get("pos_horiz_abs"))
+
+            if gps_ok:
+                nav_source = "GPS+FLOW" if (flow_ok and rf_ok) else "GPS"
+            elif (flow_ok or est_rel_ok) and local_pos_ok:
+                nav_source = "FLOW+RNG" if rf_ok else "FLOW"
+            elif local_pos_ok:
+                nav_source = "LOCAL"
+            else:
+                nav_source = "NONE"
+
+            state["nav"] = {
+                "source": nav_source,
+                "gps_ok": gps_ok,
+                "flow_ok": flow_ok,
+                "rangefinder_ok": rf_ok,
+                "local_pos_ok": local_pos_ok,
+            }
 
             # A kill that has landed (disarmed, on the ground) clears itself; it
             # must not strand the HUD in NOT READY until the next arm.
@@ -353,6 +518,8 @@ def telemetry_worker(
                 not_ready_reason, not_ready_msg = "RC", "No manual control input"
             elif requires_gps(current_mode, autopilot) and not gps_ok:
                 not_ready_reason, not_ready_msg = "GPS", "No GPS lock"
+            elif requires_local_pos(current_mode, autopilot) and not (gps_ok or local_pos_ok):
+                not_ready_reason, not_ready_msg = "NAV", "No GPS or FlowRange lock"
 
             if not_ready_reason:
                 if now - last_ready_time > NOT_READY_HOLD or not_ready_reason == "KILL":

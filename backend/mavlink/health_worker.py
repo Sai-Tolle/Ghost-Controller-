@@ -16,6 +16,7 @@ class HealthWorker:
 
         self.health = {
             "sensors": {"gyro": False, "accel": False, "mag": False, "gps": False},
+            "nav_sensors": {"optical_flow": False, "rangefinder": False, "prearm": False},
             "system_status": "UNKNOWN",
             "failsafe": None,
             "last_message": None,
@@ -56,6 +57,11 @@ class HealthWorker:
                     "mag": bool(bits & mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_MAG),
                     "gps": bool(bits & mavutil.mavlink.MAV_SYS_STATUS_SENSOR_GPS)
                 }
+                self.health["nav_sensors"] = {
+                    "optical_flow": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_SENSOR_OPTICAL_FLOW", 128)),
+                    "rangefinder": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_SENSOR_LASER_POSITION", 256)),
+                    "prearm": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_PREARM_CHECK", 268435456)),
+                }
 
                 # 65535 mV is MAVLink for "unknown", not 65.5 V
                 voltage = msg.voltage_battery / 1000.0 if 0 < msg.voltage_battery < 65535 else 0.0
@@ -80,6 +86,22 @@ class HealthWorker:
                 }
 
                 self.health["system_status"] = status_map.get(msg.system_status, "UNKNOWN")
+
+            # ESTIMATOR_STATUS
+            elif msg_type == "ESTIMATOR_STATUS":
+                flags = int(getattr(msg, "flags", 0) or 0)
+                self.health["ekf"] = {
+                    "ok": bool(flags & 1) and (bool(flags & 8) or bool(flags & 16)),
+                    "flags": {
+                        "attitude": bool(flags & 1),
+                        "vel_horiz": bool(flags & 2),
+                        "vel_vert": bool(flags & 4),
+                        "pos_horiz_rel": bool(flags & 8),
+                        "pos_horiz_abs": bool(flags & 16),
+                        "pos_vert_abs": bool(flags & 32),
+                        "pos_vert_agl": bool(flags & 64),
+                    },
+                }
 
             # STATUSTEXT
             elif msg_type == "STATUSTEXT":

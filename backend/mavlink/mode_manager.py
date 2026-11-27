@@ -55,6 +55,7 @@ _CANONICAL_UI_META: dict[str, tuple[str, str]] = {
     "CIRCLE":      ("AUTO",     "lime"),
     "ORBIT":       ("AUTO",     "info"),
     "RTL":         ("AUTO",     "warn"),
+    "TRACEBACK":   ("AUTO",     "warn"),
     "LAND":        ("AUTO",     "warn"),
     "TAKEOFF":     ("AUTO",     "warn"),
     "FOLLOW_ME":   ("AUTO",     "info"),
@@ -91,6 +92,10 @@ PX4_MODES = {
     "RTGS":        (4, 7),
     "FOLLOW_ME":   (4, 8),
     "PRECLAND":    (4, 9),
+    # Native custom Guided / Smart-RTL modes (PX4 v1.17+)
+    "GUIDED":      (12, 0),
+    "GUIDED_NOGPS":(13, 0),
+    "TRACEBACK":   (14, 0),
 }
 
 # ArduCopter MODE CONSTANTS

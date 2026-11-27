@@ -77,6 +77,32 @@ Item {
                     }
                 }
             }
+            Item {
+                visible: root.tm.connected && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                width: fdCol.width; height: 28
+                Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Token.color_ui_line }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "Rangefinder"; font.pixelSize: 13; color: Token.color_ui_textDim }
+                Text {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    text: root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
+                          ? Number(root.tm.rangefinder_m).toFixed(2) + " m" : "—"
+                    font.features: { "tnum": 1 }; font.pixelSize: 13; font.weight: Font.DemiBold
+                    color: root.tm.rangefinder_ok ? Token.color_ui_text : Token.color_status_warn
+                }
+            }
+            Item {
+                visible: root.tm.connected && root.tm.local_x !== null && root.tm.local_x !== undefined
+                width: fdCol.width; height: 28
+                Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Token.color_ui_line }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "Local N / E"; font.pixelSize: 13; color: Token.color_ui_textDim }
+                Text {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    text: root.tm.local_x !== null && root.tm.local_x !== undefined
+                          ? (Number(root.tm.local_x).toFixed(1) + ", " + Number(root.tm.local_y).toFixed(1) + " m") : "—"
+                    font.features: { "tnum": 1 }; font.pixelSize: 13; font.weight: Font.DemiBold
+                    color: Token.color_ui_text
+                }
+            }
         }
     }
 
