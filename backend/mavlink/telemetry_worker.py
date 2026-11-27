@@ -63,6 +63,7 @@ def telemetry_worker(
     status_logger,
     mav_conn=None,
     out_queue=None,
+    mode_registry=None,
 ):
     print("Telemetry Worker started (V3)")
 
@@ -218,7 +219,10 @@ def telemetry_worker(
                 print(" Vehicle connected (V3 worker)")
             connection_alive = True
 
-            current_mode = decode_mode(msg.custom_mode, autopilot_name())
+            if mode_registry is not None:
+                current_mode = mode_registry.decode_mode(msg.custom_mode, autopilot_name())
+            else:
+                current_mode = decode_mode(msg.custom_mode, autopilot_name())
             is_armed = bool(msg.base_mode & 128)
             state["heartbeat"] = {"armed": is_armed, "mode": current_mode}
 

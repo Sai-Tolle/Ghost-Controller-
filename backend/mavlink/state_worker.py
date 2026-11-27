@@ -5,11 +5,12 @@ from mavlink.mode_manager import decode_mode
 
 
 class StateWorker:
-    def __init__(self, msg_queue, event_bus, shared_state, mav_conn=None):
+    def __init__(self, msg_queue, event_bus, shared_state, mav_conn=None, mode_registry=None):
         self.shared_state = shared_state
         self.msg_queue = msg_queue
         self.event_bus = event_bus
         self.mav_conn = mav_conn
+        self.mode_registry = mode_registry
 
         self.state = "DISCONNECTED"
         self.armed = False
@@ -106,7 +107,10 @@ class StateWorker:
                 })
 
         autopilot = self.mav_conn.get_autopilot() if self.mav_conn else "PX4"
-        self.mode = decode_mode(msg.custom_mode, autopilot or "PX4")
+        if self.mode_registry is not None:
+            self.mode = self.mode_registry.decode_mode(msg.custom_mode, autopilot or "PX4")
+        else:
+            self.mode = decode_mode(msg.custom_mode, autopilot or "PX4")
 
         alt = self.last_altitude
 

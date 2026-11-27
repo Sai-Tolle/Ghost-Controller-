@@ -61,6 +61,9 @@ _CAMERA_MESSAGES = frozenset({
     "CAMERA_INFORMATION", "CAMERA_CAPTURE_STATUS", "CAMERA_SETTINGS",
     "VIDEO_STREAM_INFORMATION", "CAMERA_THERMAL_RANGE",
 })
+_MODE_MESSAGES = frozenset({
+    "AVAILABLE_MODES", "CURRENT_MODE", "AVAILABLE_MODES_MONITOR",
+})
 
 
 def _ensure_backend_on_path(gcs_path: Path) -> None:
@@ -112,6 +115,7 @@ class BackendRuntime:
         from mavlink.mission_download import MissionDownloader
         from mavlink.mission_upload import MissionUploader
         from mavlink.mission_safety import MissionSafety
+        from mavlink.mode_manager import ModeRegistry
         from mavlink.preflight import PreflightSystem
         from mavlink.shared_state import SharedState
         from mavlink.state_worker import StateWorker
@@ -137,8 +141,10 @@ class BackendRuntime:
         self._event_subscribers: list = []
 
         self.mav_conn = MAVLinkConnection(event_bus=self.event_bus)
+        self.mode_registry = ModeRegistry(self.mav_conn, self.event_bus)
+        self.mav_conn.session_listeners.append(self.mode_registry.on_session)
         self.health_worker = HealthWorker(self.health_queue, self.event_bus)
-        self.commands = CommandHandler(self.mav_conn)
+        self.commands = CommandHandler(self.mav_conn, mode_registry=self.mode_registry)
         self.status_logger = StatusTextLogger(event_bus=self.event_bus)
         self.mission_downloader = MissionDownloader(self.mav_conn)
         self.mission_uploader = MissionUploader(self.mav_conn)
@@ -152,7 +158,10 @@ class BackendRuntime:
         self.executor = CommandExecutor(self.guard, self.commands, self.event_bus)
         self.mission_safety = MissionSafety(self.preflight)
         self.gcs_heartbeat = GCSHeartbeat(self.mav_conn)
-        self.state_worker = StateWorker(self.state_queue, self.event_bus, self.shared_state, self.mav_conn)
+        self.state_worker = StateWorker(
+            self.state_queue, self.event_bus, self.shared_state, self.mav_conn,
+            mode_registry=self.mode_registry,
+        )
         from mavlink.params import ParamManager
 
         self.params = ParamManager(self.mav_conn, is_armed=lambda: bool(self.shared_state.armed))
@@ -216,6 +225,8 @@ class BackendRuntime:
                                 self.params.handle_message(msg)
                             elif msg.get_type() in _CAMERA_MESSAGES:
                                 self.camera.handle_message(msg)
+                            elif msg.get_type() in _MODE_MESSAGES:
+                                self.mode_registry.handle_message(msg)
                             else:
                                 self.msg_queue.put(msg)
                     else:
@@ -233,6 +244,7 @@ class BackendRuntime:
                 self.fence_uploader, self.fence_downloader,
                 self.status_logger, self.mav_conn,
                 out_queue=self.telemetry_queue,
+                mode_registry=self.mode_registry,
             )
 
         def command_thread() -> None:

@@ -48,6 +48,7 @@ _MODE_TABLE: dict[str, dict] = {
     "SPORT":      {"label": "Sport",         "group": "MANUAL",   "autopilot": "ArduPilot", "color": "danger"},
     "AUTO":       {"label": "Auto",          "group": "AUTO",     "autopilot": "ArduPilot", "color": "warn"},
     "GUIDED":     {"label": "Guided",        "group": "AUTO",     "autopilot": "ArduPilot", "color": "info"},
+    "GUIDED_NOGPS": {"label": "Guided NoGPS", "group": "AUTO",   "autopilot": "ArduPilot", "color": "info"},
     "CIRCLE":     {"label": "Circle",        "group": "AUTO",     "autopilot": "ArduPilot", "color": "lime"},
     "POSHOLD":    {"label": "Position Hold", "group": "AUTO",     "autopilot": "ArduPilot", "color": "lime"},
 }
@@ -76,6 +77,7 @@ class VehicleController(QObject):
     preflightChanged = Signal()
     lastActionResultChanged = Signal()
     connectionChanged = Signal()
+    modesChanged = Signal()
     vehicleStateChanged = Signal()
     healthChanged = Signal()
     takeoffAltitudeChanged = Signal()
@@ -135,11 +137,21 @@ class VehicleController(QObject):
                 # detection → FIRMWARE stuck on UNKNOWN and the mode dropdown
                 # fell back to the 4 shared "both" modes only.
                 payload = event.get("payload") or {}
-                if str(payload.get("status", "")) == "connected":
+                status = str(payload.get("status", ""))
+                if status == "connected":
                     self._firmware = str(payload.get("autopilot") or "")
                     self._vehicle_type = str(payload.get("vehicle_type") or "")
                     self._modes = modes_for(self._firmware)
                     self.connectionChanged.emit()
+                    self.modesChanged.emit()
+                elif status in ("lost", "disabled"):
+                    self._modes = modes_for("UNKNOWN")
+                    self.modesChanged.emit()
+            elif etype == "modes":
+                modes = event.get("modes") or []
+                if modes:
+                    self._modes = list(modes)
+                    self.modesChanged.emit()
             elif etype == "state":
                 data = event.get("data") or {}
                 self._vehicle_state = str(data.get("state", self._vehicle_state))
@@ -181,9 +193,9 @@ class VehicleController(QObject):
         """Autopilot firmware reported by the backend's connection event."""
         return self._firmware
 
-    @Property("QVariantList", notify=connectionChanged)
+    @Property("QVariantList", notify=modesChanged)
     def availableModes(self) -> list:  # noqa: N802
-        """Mode catalogue for the detected firmware (web ModeSelector parity)."""
+        """Mode catalogue for the detected firmware (dynamic AVAILABLE_MODES first, static fallback)."""
         return self._modes
 
     @Property(str, notify=vehicleStateChanged)
@@ -277,6 +289,12 @@ class VehicleController(QObject):
     def rtl(self) -> None:  # noqa: N802
         if self._runtime is not None:
             self._runtime.rtl()
+
+    @Slot()
+    def hold(self) -> None:  # noqa: N802
+        """Stop and hover in place (PX4 Hold / ArduPilot Loiter)."""
+        if self._runtime is not None:
+            self._runtime.hold()
 
     @Slot(float, float, float, float, float)
     def orbit(self, lat: float, lon: float, alt: float, radius: float, velocity: float) -> None:  # noqa: N802

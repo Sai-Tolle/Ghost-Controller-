@@ -30,8 +30,9 @@ class CommandHandler:
     ACK another thread was waiting for.
     """
 
-    def __init__(self, mav_conn):
+    def __init__(self, mav_conn, mode_registry=None):
         self.mav_conn = mav_conn
+        self.mode_registry = mode_registry
         self._cv = threading.Condition()
         self._acks = {}                              # command id -> COMMAND_ACK
         self.mission_ack_queue = deque(maxlen=64)    # bounded (was an unbounded list)
@@ -143,23 +144,40 @@ class CommandHandler:
 
     # ---------------------------------------------------------------------- MODE
     def set_mode(self, mode: str):
-        mode_map = self._get_mode_map()
-        if mode not in mode_map:
-            return {"error": f"Unknown mode: {mode}"}
         autopilot = self._get_autopilot()
-        value = mode_map[mode]
-        if autopilot == "PX4":
-            if not isinstance(value, tuple):
-                return {"error": "Invalid PX4 mode encoding"}
-            main_mode, sub_mode = value
-            params = (mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, main_mode, sub_mode)
-        elif autopilot == "ArduPilot":
-            if not isinstance(value, int):
-                return {"error": "Invalid ArduPilot mode encoding"}
-            params = (1, value, 0)
+        reg_entry = self.mode_registry.resolve(mode) if self.mode_registry is not None else None
+        if reg_entry is not None:
+            cm = int(reg_entry["custom_mode"])
+            std = int(reg_entry.get("standard_mode", 0) or 0)
+            if autopilot == "PX4":
+                main_mode = (cm >> 16) & 0xFF
+                sub_mode = (cm >> 24) & 0xFF
+                params = (mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, main_mode, sub_mode)
+                ack = self._long(mavutil.mavlink.MAV_CMD_DO_SET_MODE, *params)
+            elif autopilot == "ArduPilot":
+                params = (1, cm, 0)
+                ack = self._long(mavutil.mavlink.MAV_CMD_DO_SET_MODE, *params)
+            elif std:
+                ack = self._long(262, std, cm)  # MAV_CMD_DO_SET_STANDARD_MODE
+            else:
+                return {"error": "Unknown autopilot"}
         else:
-            return {"error": "Unknown autopilot"}
-        ack = self._long(mavutil.mavlink.MAV_CMD_DO_SET_MODE, *params)
+            mode_map = self._get_mode_map()
+            if mode not in mode_map:
+                return {"error": f"Unknown mode: {mode}"}
+            value = mode_map[mode]
+            if autopilot == "PX4":
+                if not isinstance(value, tuple):
+                    return {"error": "Invalid PX4 mode encoding"}
+                main_mode, sub_mode = value
+                params = (mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, main_mode, sub_mode)
+            elif autopilot == "ArduPilot":
+                if not isinstance(value, int):
+                    return {"error": "Invalid ArduPilot mode encoding"}
+                params = (1, value, 0)
+            else:
+                return {"error": "Unknown autopilot"}
+            ack = self._long(mavutil.mavlink.MAV_CMD_DO_SET_MODE, *params)
         if ack == "NOT_CONNECTED":
             return {"error": "Not connected"}
         if ack is None:
