@@ -57,6 +57,12 @@ class _NullWebSocketManager:
         return None  # no web clients in the native shell
 
 
+_CAMERA_MESSAGES = frozenset({
+    "CAMERA_INFORMATION", "CAMERA_CAPTURE_STATUS", "CAMERA_SETTINGS",
+    "VIDEO_STREAM_INFORMATION", "CAMERA_THERMAL_RANGE",
+})
+
+
 def _ensure_backend_on_path(gcs_path: Path) -> None:
     path = str(gcs_path.resolve())
     if not (Path(path) / "mavlink" / "connection.py").exists():
@@ -87,6 +93,12 @@ class BackendRuntime:
 
         # Imports happen HERE (not module level) so the desktop app can boot
         # without the backend and report a clear error instead of crashing.
+        # Enable MAVLink 2 + the "all" dialect before any backend module caches
+        # `mavutil.mavlink` (required for AVAILABLE_MODES, camera, and ext msgs).
+        os.environ.setdefault("MAVLINK20", "1")
+        from pymavlink import mavutil
+        mavutil.set_dialect("all")
+
         from mavlink.command_guard import CommandGuard
         from mavlink.command_worker import command_worker
         from mavlink.commands import CommandHandler
@@ -147,6 +159,12 @@ class BackendRuntime:
         # Cached parameters belong to one vehicle: drop them synchronously on
         # every new / ended link session.
         self.mav_conn.session_listeners.append(lambda _status: self.params.reset())
+        from mavlink.camera import CameraManager
+
+        # MAVLink camera protocol (capture / zoom / thermal readings). Idle and
+        # invisible unless a camera on the vehicle answers.
+        self.camera = CameraManager(self.mav_conn)
+        self.mav_conn.session_listeners.append(self.camera.reset)
         self._telemetry_worker_fn = telemetry_worker
         self._command_worker_fn = command_worker
 
@@ -196,6 +214,8 @@ class BackendRuntime:
                                 # parameter manager (can be 1000+ msgs in a
                                 # burst; the telemetry worker has no use for it).
                                 self.params.handle_message(msg)
+                            elif msg.get_type() in _CAMERA_MESSAGES:
+                                self.camera.handle_message(msg)
                             else:
                                 self.msg_queue.put(msg)
                     else:
@@ -359,3 +379,8 @@ class BackendRuntime:
 
     def rtl(self) -> None:
         self._emergency("RTL", self.commands.rtl)
+
+    def hold(self) -> None:
+        """Stop and hover in place (PX4 Hold / ArduPilot Loiter). Emergency
+        path: it must never queue behind a slow mission upload."""
+        self._emergency("HOLD", lambda: self.commands.set_mode("LOITER"))

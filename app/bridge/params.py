@@ -45,6 +45,9 @@ class ParamListModel(QAbstractListModel):
     ModifiedRole = Qt.UserRole + 5
     ErrorRole = Qt.UserRole + 6
     IntegerRole = Qt.UserRole + 7
+    KeyRole = Qt.UserRole + 8
+    CompRole = Qt.UserRole + 9
+    CompLabelRole = Qt.UserRole + 10
 
     def __init__(self, ctl: "ParamController") -> None:
         super().__init__()
@@ -56,7 +59,8 @@ class ParamListModel(QAbstractListModel):
             self.NameRole: QByteArray(b"name"), self.ValueRole: QByteArray(b"value"),
             self.TypeRole: QByteArray(b"ptype"), self.PendingRole: QByteArray(b"pending"),
             self.ModifiedRole: QByteArray(b"modified"), self.ErrorRole: QByteArray(b"error"),
-            self.IntegerRole: QByteArray(b"integer"),
+            self.IntegerRole: QByteArray(b"integer"), self.KeyRole: QByteArray(b"key"),
+            self.CompRole: QByteArray(b"comp"), self.CompLabelRole: QByteArray(b"compLabel"),
         }
 
     def rowCount(self, parent=QModelIndex()):
@@ -65,8 +69,8 @@ class ParamListModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self._rows):
             return None
-        name = self._rows[index.row()]
-        return self._ctl._role_value(name, role)
+        key = self._rows[index.row()]
+        return self._ctl._role_value(key, role)
 
     def set_rows(self, rows: list[str]) -> None:
         if rows == self._rows:
@@ -75,10 +79,10 @@ class ParamListModel(QAbstractListModel):
         self._rows = rows
         self.endResetModel()
 
-    def touch(self, names) -> None:
-        names = set(names)
-        for i, n in enumerate(self._rows):
-            if n in names:
+    def touch(self, keys) -> None:
+        keys = set(keys)
+        for i, k in enumerate(self._rows):
+            if k in keys:
                 idx = self.index(i)
                 self.dataChanged.emit(idx, idx)
 
@@ -105,6 +109,8 @@ class ParamController(QObject):
         self._errors: dict[str, str] = {}
         self._filter = ""
         self._group = ""
+        self._component = -1             # -1 = all MAVLink components
+        self._components: list[dict] = []
         self._modified_only = False
         self._groups: list[dict] = []
         self._writing = False
@@ -120,46 +126,91 @@ class ParamController(QObject):
 
     # ---- model plumbing -------------------------------------------------------------
 
-    def _role_value(self, name: str, role: int):
-        p = self._params.get(name)
+    def _resolve_key(self, name_or_key: str, comp_id: int | None = None) -> str | None:
+        if name_or_key in self._params:
+            return name_or_key
+        if self._P is None:
+            return None
+        parsed_cid, pname = self._P.split_param_key(name_or_key)
+        cid = comp_id if comp_id is not None else parsed_cid
+        if cid is not None:
+            cand = self._P.param_key(cid, pname)
+            return cand if cand in self._params else None
+        # Bare name: prefer autopilot (comp 1 / target_component), else first match.
+        dcomp = self._mgr._default_comp() if self._mgr is not None else 1
+        cand = self._P.param_key(dcomp, pname)
+        if cand in self._params:
+            return cand
+        for k, p in self._params.items():
+            if p.get("name", k) == pname:
+                return k
+        return None
+
+    def _role_value(self, key: str, role: int):
+        p = self._params.get(key)
         M = ParamListModel
-        if role == M.NameRole:
-            return name
+        if role == M.KeyRole:
+            return key
         if p is None:
-            return ""
+            return "" if role != M.CompRole else 0
+        pname = p.get("name") or (self._P.split_param_key(key)[1] if self._P else key)
+        comp = int(p.get("comp", 1))
+        if role == M.NameRole:
+            return pname
+        if role == M.CompRole:
+            return comp
+        if role == M.CompLabelRole:
+            return self._P.component_label(comp) if self._P else f"Comp {comp}"
         if role == M.ValueRole:
             return self._P.format_value(p["value"], p["type"])
         if role == M.TypeRole:
             return self._P.type_label(p["type"])
         if role == M.PendingRole:
-            v = self._pending.get(name)
+            v = self._pending.get(key)
             return "" if v is None else self._P.format_value(v, p["type"])
         if role == M.ModifiedRole:
-            return name in self._pending
+            return key in self._pending
         if role == M.ErrorRole:
-            return self._errors.get(name, "")
+            return self._errors.get(key, "")
         if role == M.IntegerRole:
             return self._P.is_integer_type(p["type"])
         return None
 
     def _rebuild_rows(self) -> None:
         f = self._filter.upper()
-        rows = []
-        for name in sorted(self._params):
-            if self._group and _group_of(name) != self._group:
+        items = []
+        for key, p in self._params.items():
+            comp = int(p.get("comp", 1))
+            pname = str(p.get("name") or key)
+            if self._component >= 0 and comp != self._component:
                 continue
-            if f and f not in name.upper():
+            if self._group and _group_of(pname) != self._group:
                 continue
-            if self._modified_only and name not in self._pending:
+            if f and f not in pname.upper():
                 continue
-            rows.append(name)
-        self._model.set_rows(rows)
+            if self._modified_only and key not in self._pending:
+                continue
+            items.append((pname, comp, key))
+        items.sort(key=lambda item: (item[0], item[1]))
+        self._model.set_rows([item[2] for item in items])
 
     def _rebuild_groups(self) -> None:
+        comp_counts: dict[int, int] = {}
         counts: dict[str, int] = {}
-        for name in self._params:
-            g = _group_of(name)
+        for key, p in self._params.items():
+            comp = int(p.get("comp", 1))
+            pname = str(p.get("name") or key)
+            comp_counts[comp] = comp_counts.get(comp, 0) + 1
+            if self._component >= 0 and comp != self._component:
+                continue
+            g = _group_of(pname)
             counts[g] = counts.get(g, 0) + 1
+        self._components = [
+            {"id": cid, "label": self._P.component_label(cid) if self._P else f"Comp {cid}", "count": comp_counts[cid]}
+            for cid in sorted(comp_counts)
+        ]
+        if self._component >= 0 and self._component not in comp_counts:
+            self._component = -1
         self._groups = [{"name": g, "count": counts[g]} for g in sorted(counts)]
 
     def _poll(self) -> None:
@@ -172,14 +223,14 @@ class ParamController(QObject):
         self._version = snap["version"]
         new = snap["params"]
         names_changed = set(new) != set(self._params)
-        changed = [n for n, p in new.items()
-                   if n in self._params and self._params[n]["value"] != p["value"]]
+        changed = [k for k, p in new.items()
+                   if k in self._params and self._params[k]["value"] != p["value"]]
         self._params = new
         if names_changed:
-            dropped = [n for n in self._pending if n not in new]
-            for n in dropped:
-                self._pending.pop(n, None)
-                self._errors.pop(n, None)
+            dropped = [k for k in self._pending if k not in new]
+            for k in dropped:
+                self._pending.pop(k, None)
+                self._errors.pop(k, None)
             if dropped:
                 self.pendingChanged.emit()
             self._rebuild_groups()
@@ -225,6 +276,14 @@ class ParamController(QObject):
     @Property(int, notify=viewChanged)
     def shown(self) -> int:
         return len(self._model.rows())
+
+    @Property("QVariantList", notify=viewChanged)
+    def components(self) -> list:
+        return list(self._components)
+
+    @Property(int, notify=viewChanged)
+    def component(self) -> int:
+        return self._component
 
     @Property("QVariantList", notify=viewChanged)
     def groups(self) -> list:
@@ -274,6 +333,15 @@ class ParamController(QObject):
         self._rebuild_rows()
         self.viewChanged.emit()
 
+    @Slot(int)
+    def setComponent(self, comp_id: int) -> None:  # noqa: N802
+        cid = int(comp_id)
+        self._component = -1 if cid == self._component else cid
+        self._group = ""
+        self._rebuild_groups()
+        self._rebuild_rows()
+        self.viewChanged.emit()
+
     @Slot(str)
     def setGroup(self, group: str) -> None:
         self._group = "" if group == self._group else (group or "")
@@ -296,20 +364,32 @@ class ParamController(QObject):
         self._poll()
 
     @Slot()
+    def retryMissing(self) -> None:  # noqa: N802
+        if self._mgr is None or self._writing:
+            return
+        self._mgr.request_missing()
+        self._poll()
+
+    @Slot()
     def ensureLoaded(self) -> None:
-        """Window opened: download once if nothing is cached for this vehicle."""
-        if self._mgr is not None and not self._params and self._state in ("idle", "error"):
+        """Window opened: download once if idle/error, or resume if partial."""
+        if self._mgr is None:
+            return
+        if not self._params and self._state in ("idle", "error"):
             self.refresh()
+        elif self._state == "partial":
+            self.retryMissing()
 
     @Slot(str)
-    def refreshOne(self, name: str) -> None:
+    def refreshOne(self, name_or_key: str) -> None:
         if self._mgr is not None:
-            self._mgr.refresh(name)
+            key = self._resolve_key(name_or_key) or name_or_key
+            self._mgr.refresh(key)
 
     # ---- staging -------------------------------------------------------------------
 
-    def _parse(self, name: str, text: str):
-        p = self._params.get(name)
+    def _parse(self, key: str, text: str):
+        p = self._params.get(key)
         if p is None:
             raise ValueError("Unknown parameter")
         t = (text or "").strip()
@@ -329,30 +409,34 @@ class ParamController(QObject):
         return value
 
     @Slot(str, str, result="QVariantMap")
-    def stage(self, name: str, text: str) -> dict:
-        p = self._params.get(name)
+    def stage(self, name_or_key: str, text: str) -> dict:
+        key = self._resolve_key(name_or_key)
+        p = self._params.get(key) if key is not None else None
+        if key is None or p is None:
+            return {"ok": False, "error": "Unknown parameter"}
         try:
-            value = self._parse(name, text)
+            value = self._parse(key, text)
         except (TypeError, ValueError) as exc:
             msg = str(exc)
             if msg.startswith("could not convert") or msg.startswith("invalid literal"):
                 msg = "Not a number"
             return {"ok": False, "error": msg}
         if self._P.values_equal(value, p["value"], p["type"]):
-            self.unstage(name)
+            self.unstage(key)
             return {"ok": True, "error": ""}
-        self._pending[name] = value
-        self._errors.pop(name, None)
-        self._model.touch([name])
+        self._pending[key] = value
+        self._errors.pop(key, None)
+        self._model.touch([key])
         self.pendingChanged.emit()
         return {"ok": True, "error": ""}
 
     @Slot(str)
-    def unstage(self, name: str) -> None:
-        had = self._pending.pop(name, None) is not None
-        self._errors.pop(name, None)
+    def unstage(self, name_or_key: str) -> None:
+        key = name_or_key if name_or_key in self._pending else (self._resolve_key(name_or_key) or name_or_key)
+        had = self._pending.pop(key, None) is not None
+        self._errors.pop(key, None)
         if had:
-            self._model.touch([name])
+            self._model.touch([key])
             if self._modified_only:
                 self._rebuild_rows()
                 self.viewChanged.emit()
@@ -451,21 +535,22 @@ class ParamController(QObject):
             return {"ok": False, "error": "Load the vehicle's parameters first"}
         path = _local_path(url)
         try:
-            values = self._P.parse_text(path.read_text(errors="replace"))
+            entries = self._P.parse_text_entries(path.read_text(errors="replace"))
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
-        if not values:
+        if not entries:
             return {"ok": False, "error": "No parameters found in that file"}
         staged = unknown = same = bad = 0
-        for name, value in values.items():
-            p = self._params.get(name)
-            if p is None:
+        for comp_id, name, value in entries:
+            key = self._resolve_key(name, comp_id)
+            p = self._params.get(key) if key is not None else None
+            if key is None or p is None:
                 unknown += 1
                 continue
-            res = self.stage(name, repr(int(value)) if self._P.is_integer_type(p["type"]) and value == int(value) else repr(value))
+            res = self.stage(key, repr(int(value)) if self._P.is_integer_type(p["type"]) and value == int(value) else repr(value))
             if not res["ok"]:
                 bad += 1
-            elif name in self._pending:
+            elif key in self._pending:
                 staged += 1
             else:
                 same += 1

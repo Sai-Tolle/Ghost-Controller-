@@ -3,7 +3,9 @@ import threading
 import time
 from typing import Any, Optional
 
+os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
+mavutil.set_dialect("all")
 from serial.tools import list_ports
 
 
@@ -180,11 +182,11 @@ class MAVLinkConnection:
             if conn.startswith(("udp", "tcp", "mcast")):
                 self.conn_type = "network"
                 self.active_target = conn
-                return mavutil.mavlink_connection(conn)
+                return mavutil.mavlink_connection(conn, dialect="all")
             else:
                 self.conn_type = "hardware"
                 self.active_target = f"{conn} @ {self.baud}"
-                return mavutil.mavlink_connection(conn, baud=self.baud)
+                return mavutil.mavlink_connection(conn, baud=self.baud, dialect="all")
 
         # AUTO: rotate through every (serial port × baud) candidate, then the
         # UDP fallback, one per attempt. It used to try only the first USB
@@ -204,11 +206,11 @@ class MAVLinkConnection:
             print(f"[MAV] Auto: listening on {port}")
             self.conn_type = "network"
             self.active_target = port
-            return mavutil.mavlink_connection(port)
+            return mavutil.mavlink_connection(port, dialect="all")
         print(f"[MAV] Auto: trying {port} at {baud} baud")
         self.conn_type = "hardware"
         self.active_target = f"{port} @ {baud}"
-        return mavutil.mavlink_connection(port, baud=baud)
+        return mavutil.mavlink_connection(port, baud=baud, dialect="all")
 
     def _wait_vehicle_heartbeat(self, candidate, generation: int, timeout: float = 10.0):
         """Like wait_heartbeat(), but (a) skips heartbeats from other GCSs,

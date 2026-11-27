@@ -72,7 +72,9 @@ Window {
                 Text {
                     objectName: "paramsStatus"
                     text: Params.state === "loading" ? (Params.total > 0 ? "Loading " + Params.received + " / " + Params.total : "Requesting parameter list…")
-                        : Params.count > 0 ? Params.count + " parameters" + (Params.state === "partial" ? " · incomplete" : "")
+                        : Params.count > 0 ? (Params.state === "partial" && Params.total > 0
+                                              ? Params.received + " / " + Params.total + " parameters · incomplete"
+                                              : Params.count + " parameters" + (Params.state === "partial" ? " · incomplete" : ""))
                         : Params.state === "error" ? Params.message : "Not loaded"
                     font.pixelSize: 13; font.weight: Font.DemiBold
                     color: Params.state === "error" || Params.state === "partial" ? Token.color_status_warn : Token.color_ui_text
@@ -83,6 +85,14 @@ Window {
             anchors.right: parent.right; anchors.rightMargin: 18
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
+            TextButton {
+                objectName: "paramsRetryBtn"
+                visible: Params.state === "partial"
+                label: "Retry Missing"
+                tone: "primary"
+                enabled: win.linked && Params.available && Params.state !== "loading" && !Params.writing
+                onClicked: Params.retryMissing()
+            }
             TextButton {
                 objectName: "paramsRefreshBtn"
                 label: Params.state === "loading" ? "Loading…" : "Refresh"
@@ -140,14 +150,53 @@ Window {
         id: sidebar
         visible: Params.count > 0
         anchors { left: parent.left; top: header.bottom; bottom: footer.top }
-        width: 180
+        width: 196
         color: Qt.alpha(Token.color_ui_text, 0.03)
         Rectangle { anchors { right: parent.right; top: parent.top; bottom: parent.bottom } width: 1; color: Token.color_ui_line }
+        Column {
+            id: compBlock
+            visible: Params.components.length > 1
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8; rightMargin: 9 }
+            spacing: 2
+            Text {
+                leftPadding: 10; topPadding: 2; bottomPadding: 2
+                text: "Components"
+                font.pixelSize: 10; font.weight: Font.DemiBold
+                color: Token.color_text_muted
+            }
+            Rectangle {
+                width: parent.width; height: 26; radius: 6
+                color: Params.component === -1 ? Token.color_ui_accentSoft : (allCompHover.hovered ? Token.color_ui_fill : "transparent")
+                Text { anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                       text: "All Components"; font.pixelSize: 12; font.weight: Params.component === -1 ? Font.DemiBold : Font.Normal
+                       color: Token.color_ui_text }
+                Text { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                       text: Params.count; font.pixelSize: 11; color: Token.color_ui_textDim }
+                HoverHandler { id: allCompHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: if (Params.component !== -1) Params.setComponent(-1) }
+            }
+            Repeater {
+                model: Params.components
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool on: Params.component === modelData.id
+                    width: compBlock.width; height: 24; radius: 6
+                    color: on ? Token.color_ui_accentSoft : (cHover.hovered ? Token.color_ui_fill : "transparent")
+                    Text { anchors.left: parent.left; anchors.leftMargin: 10; anchors.right: cCnt.left; anchors.rightMargin: 6
+                           anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
+                           text: modelData.label; font.pixelSize: 11; font.weight: on ? Font.DemiBold : Font.Normal
+                           color: Token.color_ui_text }
+                    Text { id: cCnt; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                           text: modelData.count; font.pixelSize: 11; color: Token.color_ui_textDim }
+                    HoverHandler { id: cHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: Params.setComponent(modelData.id) }
+                }
+            }
+            Rectangle { width: parent.width; height: 1; color: Token.color_ui_line }
+        }
         ListView {
             id: groupList
-            anchors.fill: parent
-            anchors.margins: 8
-            anchors.rightMargin: 9
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; top: compBlock.visible ? compBlock.bottom : parent.top; margins: 8; rightMargin: 9 }
             clip: true
             spacing: 2
             boundsBehavior: Flickable.StopAtBounds
@@ -255,13 +304,15 @@ Window {
             delegate: Rectangle {
                 id: rowItem
                 required property int index
+                required property string key
+                required property int comp
                 required property string name
                 required property string value
                 required property string ptype
                 required property string pending
                 required property bool modified
                 required property string error
-                readonly property bool isEditing: win.editing === name
+                readonly property bool isEditing: win.editing === key
                 width: table.width; height: 34
                 color: error !== "" ? Qt.alpha(Token.color_status_danger, 0.07)
                      : modified ? Qt.alpha(Token.color_status_warn, 0.07)
@@ -273,12 +324,30 @@ Window {
                 Row {
                     anchors.left: parent.left; anchors.leftMargin: 14
                     anchors.verticalCenter: parent.verticalCenter
-                    Text {
-                        width: colHead.wName; elide: Text.ElideRight
+                    Item {
+                        width: colHead.wName; height: 26
                         anchors.verticalCenter: parent.verticalCenter
-                        text: rowItem.name
-                        font.pixelSize: 13; font.weight: Font.DemiBold
-                        color: Token.color_ui_text
+                        Row {
+                            anchors.fill: parent
+                            spacing: 6
+                            Text {
+                                width: Math.min(implicitWidth, colHead.wName - (compTag.visible ? compTag.width + 10 : 6))
+                                elide: Text.ElideRight
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: rowItem.name
+                                font.pixelSize: 13; font.weight: Font.DemiBold
+                                color: Token.color_ui_text
+                            }
+                            Rectangle {
+                                id: compTag
+                                visible: Params.components.length > 1
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: compTagTxt.implicitWidth + 8; height: 16; radius: 4
+                                color: Token.color_ui_fill
+                                Text { id: compTagTxt; anchors.centerIn: parent; text: "#" + rowItem.comp
+                                       font.pixelSize: 10; color: Token.color_ui_textDim }
+                            }
+                        }
                     }
                     Item {                                      // current value — click to edit
                         width: colHead.wValue; height: 26
@@ -291,7 +360,7 @@ Window {
                             font.strikeout: rowItem.modified
                         }
                         HoverHandler { cursorShape: Qt.IBeamCursor }
-                        TapHandler { onTapped: win.beginEdit(rowItem.name) }
+                        TapHandler { onTapped: win.beginEdit(rowItem.key) }
                     }
                     Item {                                      // staged value / editor
                         width: colHead.wNew; height: 26
@@ -305,7 +374,7 @@ Window {
                             color: rowItem.modified ? Token.color_status_warn : Token.color_text_disabled
                         }
                         HoverHandler { enabled: !rowItem.isEditing; cursorShape: Qt.IBeamCursor }
-                        TapHandler { enabled: !rowItem.isEditing; onTapped: win.beginEdit(rowItem.name) }
+                        TapHandler { enabled: !rowItem.isEditing; onTapped: win.beginEdit(rowItem.key) }
                         TextField {
                             id: editor
                             visible: rowItem.isEditing
@@ -316,9 +385,9 @@ Window {
                             leftPadding: 8
                             selectByMouse: true
                             onVisibleChanged: if (visible) { text = rowItem.modified ? rowItem.pending : rowItem.value; forceActiveFocus(); selectAll() }
-                            onAccepted: win.commitEdit(rowItem.name, text)
+                            onAccepted: win.commitEdit(rowItem.key, text)
                             Keys.onEscapePressed: win.editing = ""
-                            Keys.onTabPressed: { win.commitEdit(rowItem.name, text) }
+                            Keys.onTabPressed: { win.commitEdit(rowItem.key, text) }
                             onActiveFocusChanged: if (!activeFocus && rowItem.isEditing && win.editError === "") win.editing = ""
                             background: Rectangle { radius: 5; color: Token.color_ui_fill; border.width: 1
                                                     border.color: win.editError !== "" ? Token.color_status_danger : Token.color_accent_primary }
@@ -350,7 +419,7 @@ Window {
                     text: "↺"
                     font.pixelSize: 14; color: undoHover.hovered ? Token.color_ui_text : Token.color_ui_textDim
                     HoverHandler { id: undoHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: Params.unstage(rowItem.name) }
+                    TapHandler { onTapped: Params.unstage(rowItem.key) }
                     ToolTip.visible: undoHover.hovered
                     ToolTip.text: "Discard this edit"
                 }
