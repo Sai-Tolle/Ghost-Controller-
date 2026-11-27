@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import "../components"
 
 // Expanded map: full-bleed map with FLIGHT DATA (top-left), MAP HUD pill
@@ -14,22 +13,12 @@ Item {
 
     readonly property var tm: Telemetry.telemetry
     readonly property real topInset: Token.dimension_hud_topBarHeight
-    property string uploadError: ""
-    property url pendingImage: ""
 
-    MapView { id: map; anchors.fill: parent }
-
-    // ---- custom image overlay (offline fallback) -----------------------------------
-    Image {
-        readonly property var cfg: MapBridge.overlay
-        visible: MapBridge.overlayActive && cfg.url !== undefined
-        source: visible ? cfg.url : ""
-        fillMode: Image.Stretch
-        x: visible ? map.toScreen(cfg.neLat, cfg.swLon).x : 0
-        y: visible ? map.toScreen(cfg.neLat, cfg.swLon).y : 0
-        width: visible ? Math.abs(map.toScreen(cfg.neLat, cfg.neLon).x - map.toScreen(cfg.neLat, cfg.swLon).x) : 0
-        height: visible ? Math.abs(map.toScreen(cfg.swLat, cfg.swLon).y - map.toScreen(cfg.neLat, cfg.swLon).y) : 0
-        z: 0.5
+    MapView {
+        id: map
+        anchors.fill: parent
+        onUploadOverlayRequested: uploadPanel.openOverlayPicker()
+        onLoadTileArchiveRequested: uploadPanel.openTileArchivePicker()
     }
 
     // ---- FLIGHT DATA (top left) ------------------------------------------------------------
@@ -154,79 +143,16 @@ Item {
     }
 
     // ---- offline map config -----------------------------------------------------------------------
-    Rectangle {
+    OfflineMapPanel {
         id: uploadPanel
-        visible: false
         anchors.top: parent.top; anchors.topMargin: root.topInset + 56
         anchors.right: parent.right; anchors.rightMargin: 12
-        width: 280
-        height: upCol.implicitHeight + 32
-        radius: Token.dimension_radius_lg
-        color: Token.color_ui_glassStrong
-        border.width: 1
-        border.color: Token.color_ui_line
-        z: 20
-        SoftShadow {}
-
-        Column {
-            id: upCol
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 12
-            PanelTitle { text: "Offline Map"; onClosed: uploadPanel.visible = false }
-            TextButton {
-                width: parent.width; height: 30
-                label: root.pendingImage.toString() !== "" ? "Image selected ✓" : (MapBridge.overlayActive ? (MapBridge.overlay.label || "Image loaded ✓") : "Choose Image…")
-                onClicked: fileDialog.open()
-            }
-            GridLayout {
-                width: parent.width
-                columns: 2; columnSpacing: 8; rowSpacing: 8
-                LabeledNumber { id: swLat; title: "SW lat"; Layout.fillWidth: true; value: MapBridge.overlayActive ? MapBridge.overlay.swLat : "" }
-                LabeledNumber { id: swLon; title: "SW lon"; Layout.fillWidth: true; value: MapBridge.overlayActive ? MapBridge.overlay.swLon : "" }
-                LabeledNumber { id: neLat; title: "NE lat"; Layout.fillWidth: true; value: MapBridge.overlayActive ? MapBridge.overlay.neLat : "" }
-                LabeledNumber { id: neLon; title: "NE lon"; Layout.fillWidth: true; value: MapBridge.overlayActive ? MapBridge.overlay.neLon : "" }
-            }
-            Text {
-                visible: root.uploadError !== ""
-                width: parent.width
-                text: root.uploadError
-                wrapMode: Text.WordWrap
-                font.pixelSize: 11
-                color: Token.color_status_danger
-            }
-            Row {
-                spacing: 8
-                TextButton {
-                    label: "Save"; tone: "primary"; width: 120
-                    onClicked: {
-                        var img = root.pendingImage.toString() !== "" ? root.pendingImage.toString()
-                                 : (MapBridge.overlayActive ? MapBridge.overlay.url : "")
-                        if (img === "") { root.uploadError = "Choose a map image first."; return }
-                        var ok = MapBridge.setOverlayImage(img, swLat.value, swLon.value, neLat.value, neLon.value,
-                                                           MapBridge.overlayActive ? MapBridge.overlay.label : "Custom Map")
-                        if (!ok) root.uploadError = "All 4 coordinates must be valid numbers and the image must exist."
-                        else { root.uploadError = ""; root.pendingImage = ""; uploadPanel.visible = false }
-                    }
-                }
-                TextButton {
-                    visible: MapBridge.overlayActive
-                    label: "Clear"; tone: "danger"
-                    onClicked: { MapBridge.setOverlayImage("", "", "", "", "", ""); root.pendingImage = ""; uploadPanel.visible = false }
-                }
-            }
-        }
-    }
-
-    FileDialog {
-        id: fileDialog
-        title: "Choose a map image"
-        nameFilters: ["Images (*.png *.jpg *.jpeg)"]
-        onAccepted: root.pendingImage = selectedFile
+        mapView: map
     }
 
     // ---- tile status -----------------------------------------------------------------------------------
     Text {
+        visible: map.hasMapDisplay
         anchors.bottom: parent.bottom; anchors.bottomMargin: 4
         anchors.right: parent.right; anchors.rightMargin: 12
         z: 5

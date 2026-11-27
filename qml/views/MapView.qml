@@ -21,18 +21,25 @@ GlassPanel {
     signal mapClicked(real lat, real lon)
     signal waypointClicked(int seq)
     signal fencePointClicked(int index)
+    signal uploadOverlayRequested()
+    signal loadTileArchiveRequested()
 
     // ---- view state ------------------------------------------------------
-    property real centerLat: Mission.home[0]      // start on HOME, not a hard-coded Zurich
-    property real centerLon: Mission.home[1]
+    property real centerLat: 0
+    property real centerLon: 0
     // Start inside the tile source's zoom range so offline tiles show at boot.
     property int zoom: 13
     property var track: Telemetry.positionTrack
     property bool hasVehicle: typeof Telemetry.telemetry.lat === "number"
                               && typeof Telemetry.telemetry.lon === "number"
+    readonly property bool hasMapDisplay: hasVehicle
+                                          || MapBridge.overlayActive
+                                          || MapBridge.offlineActive
+                                          || Mission.hasHome
     property bool followVehicle: true
     property bool markerDragging: false        // a waypoint/fence drag must not pan the map
     property string _tileRangeKey: ""
+    onHasMapDisplayChanged: updateWorld()
 
     // ---- slippy math (fractional tile units) ------------------------------
     function lngToTileX(lng, z) { return (lng + 180.0) / 360.0 * Math.pow(2, z) }
@@ -47,6 +54,42 @@ GlassPanel {
     }
     function clampZoom(z) {
         return Math.max(MapBridge.minZoom(), Math.min(MapBridge.maxZoom(), z))
+    }
+    function zoomAt(targetZoom, px, py) {
+        var nz = clampZoom(targetZoom)
+        if (nz === zoom) return
+        if (!followVehicle && px !== undefined && py !== undefined) {
+            var ll = toLatLon(px, py)
+            zoom = nz
+            centerLon = tileXToLng(lngToTileX(ll.lon, nz) - (px - width / 2) / 256, nz)
+            centerLat = tileYToLat(latToTileY(ll.lat, nz) - (py - height / 2) / 256, nz)
+        } else {
+            zoom = nz
+        }
+        updateWorld()
+    }
+    function centerOnOverlay() {
+        var cfg = MapBridge.overlay
+        if (!MapBridge.overlayActive || cfg.swLat === undefined) return false
+        followVehicle = false
+        centerLat = (cfg.swLat + cfg.neLat) / 2.0
+        centerLon = (cfg.swLon + cfg.neLon) / 2.0
+        var latSpan = Math.max(1e-5, Math.abs(cfg.neLat - cfg.swLat))
+        var lonSpan = Math.max(1e-5, Math.abs(cfg.neLon - cfg.swLon))
+        var targetZ = Math.round(Math.log2(360.0 / Math.max(latSpan, lonSpan)))
+        zoom = clampZoom(Math.max(10, Math.min(18, targetZ)))
+        updateWorld()
+        return true
+    }
+    function centerOnOfflineSource() {
+        var info = MapBridge.offlineInfo
+        if (!MapBridge.offlineActive || info.centerLat === undefined) return false
+        followVehicle = false
+        centerLat = info.centerLat
+        centerLon = info.centerLon
+        if (info.centerZoom !== undefined) zoom = clampZoom(info.centerZoom)
+        updateWorld()
+        return true
     }
 
     // lat/lon → screen px
@@ -109,10 +152,40 @@ GlassPanel {
             if (t) t.ver++
         }
         function onOnlineChanged() { if (MapBridge.online) mapPanel.retryGen++ }
+        function onOverlayChanged() {
+            if (MapBridge.overlayActive && !mapPanel.hasVehicle) {
+                mapPanel.centerOnOverlay()
+            } else {
+                mapPanel.updateWorld()
+            }
+        }
+        function onSourceChanged() {
+            mapPanel._tileRangeKey = ""
+            mapPanel._lastZoom = -1
+            tileModel.clear()
+            oldModel.clear()
+            oldWorld.visible = false
+            if (MapBridge.offlineActive && !mapPanel.hasVehicle && !MapBridge.overlayActive) {
+                if (!mapPanel.centerOnOfflineSource()) mapPanel.updateWorld()
+            } else {
+                mapPanel.updateWorld()
+            }
+        }
+    }
+    Connections {
+        target: Mission
+        function onHomeChanged() {
+            if (Mission.hasHome && !mapPanel.hasVehicle && !MapBridge.overlayActive && !MapBridge.offlineActive) {
+                mapPanel.centerLat = Mission.home[0]
+                mapPanel.centerLon = Mission.home[1]
+            }
+            mapPanel.updateWorld()
+        }
     }
 
     Item {
         id: worldItem
+        visible: mapPanel.hasMapDisplay
         z: 0
         Item {                                       // previous zoom, scaled onto the new one
             id: oldWorld
@@ -192,7 +265,7 @@ GlassPanel {
         id: grid
         anchors.fill: parent
         z: -1
-        visible: MapBridge.fallbackGrid
+        visible: mapPanel.hasMapDisplay && MapBridge.fallbackGrid
         onPaint: {
             var ctx = getContext("2d")
             ctx.reset()
@@ -210,10 +283,26 @@ GlassPanel {
         onHeightChanged: requestPaint()
     }
 
+    // ---- custom image overlay (shared across MapScreen & MissionPlanner) -----
+    Image {
+        id: customOverlay
+        objectName: "mapCustomOverlay"
+        readonly property var cfg: MapBridge.overlay
+        visible: mapPanel.hasMapDisplay && MapBridge.overlayActive && cfg.url !== undefined
+        source: visible ? cfg.url : ""
+        fillMode: Image.Stretch
+        x: visible ? mapPanel.toScreen(cfg.neLat, cfg.swLon).x : 0
+        y: visible ? mapPanel.toScreen(cfg.neLat, cfg.swLon).y : 0
+        width: visible ? Math.abs(mapPanel.toScreen(cfg.neLat, cfg.neLon).x - mapPanel.toScreen(cfg.neLat, cfg.swLon).x) : 0
+        height: visible ? Math.abs(mapPanel.toScreen(cfg.swLat, cfg.swLon).y - mapPanel.toScreen(cfg.neLat, cfg.swLon).y) : 0
+        z: 0.5
+    }
+
     // ---- track + planned path + fence --------------------------------------
     Canvas {
         id: linesCanvas
         anchors.fill: parent
+        visible: mapPanel.hasMapDisplay
         z: 1
 
         function repaintAll() { requestPaint() }
@@ -299,6 +388,8 @@ GlassPanel {
 
     // ---- home marker (H) -------------------------------------------------------
     Rectangle {
+        objectName: "homeMarker"
+        visible: mapPanel.hasMapDisplay && Mission.hasHome
         z: 2
         width: 24; height: 24; radius: 12
         color: Token.color_mission_home
@@ -437,29 +528,38 @@ GlassPanel {
         }
     }
 
-    // ---- interaction: wheel zoom + drag pan --------------------------------
+    // ---- interaction: wheel + pinch zoom, drag pan ------------------------
     WheelHandler {
+        enabled: mapPanel.hasMapDisplay
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: function(wheel) {
-            var nz = mapPanel.clampZoom(mapPanel.zoom + (wheel.angleDelta.y > 0 ? 1 : -1))
-            if (nz === mapPanel.zoom) return
-            if (!mapPanel.followVehicle) {
-                // keep the point under the cursor fixed while zooming
-                var ll = mapPanel.toLatLon(wheel.x, wheel.y)
-                mapPanel.zoom = nz
-                mapPanel.centerLon = mapPanel.tileXToLng(mapPanel.lngToTileX(ll.lon, nz) - (wheel.x - mapPanel.width / 2) / 256, nz)
-                mapPanel.centerLat = mapPanel.tileYToLat(mapPanel.latToTileY(ll.lat, nz) - (wheel.y - mapPanel.height / 2) / 256, nz)
-            } else {
-                mapPanel.zoom = nz
+            mapPanel.zoomAt(mapPanel.zoom + (wheel.angleDelta.y > 0 ? 1 : -1), wheel.x, wheel.y)
+        }
+    }
+
+    PinchHandler {
+        id: mapPinch
+        target: null
+        enabled: mapPanel.hasMapDisplay
+        property real _scaleStepAnchor: 1.0
+        onActiveChanged: if (active) _scaleStepAnchor = 1.0
+        onActiveScaleChanged: {
+            if (!active) return
+            var ratio = activeScale / _scaleStepAnchor
+            if (ratio >= 1.6) {
+                mapPanel.zoomAt(mapPanel.zoom + 1, centroid.position.x, centroid.position.y)
+                _scaleStepAnchor *= 1.6
+            } else if (ratio <= 0.625) {
+                mapPanel.zoomAt(mapPanel.zoom - 1, centroid.position.x, centroid.position.y)
+                _scaleStepAnchor *= 0.625
             }
-            mapPanel.updateWorld()
         }
     }
 
     DragHandler {
         id: panDrag
         target: null
-        enabled: !mapPanel.markerDragging
+        enabled: mapPanel.hasMapDisplay && !mapPanel.markerDragging
         onTranslationChanged: function(delta) {
             mapPanel.panBy(delta.x, delta.y)
         }
@@ -467,6 +567,7 @@ GlassPanel {
 
     TapHandler {
         id: mapTap
+        enabled: mapPanel.hasMapDisplay
         gesturePolicy: TapHandler.ReleaseWithinBounds
         onTapped: function(eventPoint) {
             if (mapPanel.markerNear(eventPoint.position.x, eventPoint.position.y)) return
@@ -539,6 +640,15 @@ GlassPanel {
     }
 
     function updateWorld() {
+        if (!hasMapDisplay) {
+            _tileRangeKey = ""
+            _lastZoom = -1
+            tileModel.clear()
+            oldModel.clear()
+            oldWorld.visible = false
+            linesCanvas.repaintAll()
+            return
+        }
         worldItem.x = width / 2 - lngToTileX(centerLon, zoom) * 256
         worldItem.y = height / 2 - latToTileY(centerLat, zoom) * 256
         var r = tileRange(zoom, 0)
@@ -579,18 +689,154 @@ GlassPanel {
     onHeightChanged: updateWorld()
 
     Component.onCompleted: {
+        if (hasVehicle) {
+            centerLat = Telemetry.telemetry.lat
+            centerLon = Telemetry.telemetry.lon
+        } else if (Mission.hasHome) {
+            centerLat = Mission.home[0]
+            centerLon = Mission.home[1]
+        } else if (MapBridge.overlayActive) {
+            centerOnOverlay()
+        } else if (MapBridge.offlineActive) {
+            centerOnOfflineSource()
+        }
         zoom = clampZoom(zoom)  // land inside the offline source's zoom range
         updateWorld()
     }
 
     // ---- compass (bottom centre) ---------------------------------------------------------
     Compass {
+        visible: mapPanel.hasMapDisplay
         width: 92; height: 92
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 40
         z: 5
         heading: Telemetry.telemetry.heading
+    }
+
+    // ---- touch-friendly zoom controls (+/-) ---------------------------------------------
+    Column {
+        visible: mapPanel.hasMapDisplay
+        anchors.right: parent.right; anchors.rightMargin: 12
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 64
+        spacing: 6
+        z: 6
+        Repeater {
+            model: [
+                { obj: "mapZoomInBtn", glyph: "+", delta: 1 },
+                { obj: "mapZoomOutBtn", glyph: "−", delta: -1 }
+            ]
+            delegate: Rectangle {
+                required property var modelData
+                objectName: modelData.obj
+                width: 40; height: 40; radius: 10
+                color: zHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
+                border.width: 1; border.color: Token.color_ui_line
+                Text {
+                    anchors.centerIn: parent
+                    text: modelData.glyph
+                    font.pixelSize: 20; font.weight: Font.DemiBold
+                    color: Token.color_ui_text
+                }
+                HoverHandler { id: zHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler {
+                    gesturePolicy: TapHandler.ReleaseWithinBounds
+                    onTapped: mapPanel.zoomAt(mapPanel.zoom + modelData.delta, mapPanel.width / 2, mapPanel.height / 2)
+                }
+            }
+        }
+    }
+
+    // ---- non-blocking offline badge when no GPS fix --------------------------------------
+    Rectangle {
+        objectName: "noGpsOfflineBadge"
+        visible: mapPanel.hasMapDisplay && !mapPanel.hasVehicle
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 8
+        width: badgeRow.implicitWidth + 20
+        height: 24
+        radius: 12
+        color: Token.color_ui_glassStrong
+        border.width: 1
+        border.color: Token.color_ui_line
+        z: 6
+        Row {
+            id: badgeRow
+            anchors.centerIn: parent
+            spacing: 6
+            Icon { anchors.verticalCenter: parent.verticalCenter; name: "location"; size: 12; color: Token.color_status_warn }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "No GPS fix · Offline map active"
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                color: Token.color_text_muted
+            }
+        }
+    }
+
+    // ---- no GPS fix & no offline map prompt ----------------------------------------------
+    Rectangle {
+        id: noGpsPrompt
+        objectName: "noGpsPrompt"
+        visible: !mapPanel.hasMapDisplay
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 48, 420)
+        height: noGpsCol.implicitHeight + 40
+        radius: Token.dimension_radius_lg
+        color: Token.color_ui_glassStrong
+        border.width: 1
+        border.color: Token.color_ui_line
+        z: 10
+        SoftShadow {}
+
+        Column {
+            id: noGpsCol
+            anchors.fill: parent
+            anchors.margins: 20
+            spacing: 12
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "location"; size: 22; color: Token.color_status_warn }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "No GPS Fix"
+                    font.pixelSize: Token.typography_size_lg
+                    font.weight: Token.typography_weight_bold
+                    color: Token.color_ui_text
+                }
+            }
+
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                text: "GPS location is unavailable. Please upload an offline map archive (.pmtiles / .mbtiles) or a georeferenced satellite image to view the map."
+                font.pixelSize: Token.typography_size_sm
+                color: Token.color_text_muted
+                lineHeight: 1.3
+            }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 10
+                TextButton {
+                    objectName: "noGpsUploadOverlayBtn"
+                    label: "Upload Satellite Image…"
+                    tone: "primary"
+                    onClicked: mapPanel.uploadOverlayRequested()
+                }
+                TextButton {
+                    objectName: "noGpsLoadTilesBtn"
+                    label: "Load Offline Map…"
+                    onClicked: mapPanel.loadTileArchiveRequested()
+                }
+            }
+        }
     }
 
     // ---- re-centre on vehicle (shown once the operator has panned away) -----------------

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -43,6 +44,7 @@ class MapController(QObject):
     def __init__(self) -> None:
         super().__init__()
         self._source = None
+        self._source_path = ""
         self._source_error = ""
         self._cache: dict[tuple[int, int, int], bytes] = {}
         self._cache_order: list[tuple[int, int, int]] = []
@@ -61,11 +63,20 @@ class MapController(QObject):
         self._overlay_label = ""
         self._load_overlay_config()
 
-        src_path = tiles.autodetect_map_source()
+        from app.bridge.settings import app_settings
+
+        env_src = os.environ.get("GH_MAP_SOURCE", "").strip()
+        saved_src = str(app_settings().value("map/tileSourcePath", "")).strip()
+        src_path = env_src
+        if not src_path and saved_src and Path(saved_src).exists():
+            src_path = saved_src
+        if not src_path and not env_src:
+            src_path = tiles.autodetect_map_source()
         if src_path:
             src, err = tiles.open_tile_source(src_path)
             if src is not None:
                 self._source = src
+                self._source_path = str(Path(src_path).expanduser())
                 print(f"[map] offline tiles: {src.name}")
             else:
                 self._source_error = err or "unknown error"
@@ -107,6 +118,7 @@ class MapController(QObject):
             self._persist_overlay()
             self.sourceChanged.emit()
             self.overlayChanged.emit()
+            self.onlineChanged.emit()
             return True
         try:
             bounds = [float(swLat), float(swLon), float(neLat), float(neLon)]
@@ -120,6 +132,7 @@ class MapController(QObject):
         self._persist_overlay()
         self.sourceChanged.emit()
         self.overlayChanged.emit()
+        self.onlineChanged.emit()
         return True
 
     @Slot(str)
@@ -214,6 +227,104 @@ class MapController(QObject):
         if self._overlay_path:
             return f"image-overlay:{self._overlay_label}"
         return self._source.name if self._source else "osm-online"
+
+    @Property(bool, notify=sourceChanged)
+    def offlineActive(self) -> bool:  # noqa: N802
+        return self._source is not None
+
+    @Property(str, notify=sourceChanged)
+    def sourceError(self) -> str:  # noqa: N802
+        return self._source_error
+
+    @Property("QVariantMap", notify=sourceChanged)
+    def offlineInfo(self) -> dict:  # noqa: N802
+        if self._source is None:
+            return {}
+        info: dict = {
+            "name": getattr(self._source, "name", "offline"),
+            "path": self._source_path,
+            "minZoom": int(getattr(self._source, "min_zoom", 0)),
+            "maxZoom": int(getattr(self._source, "max_zoom", 22)),
+        }
+        bounds = getattr(self._source, "bounds", None)
+        if bounds and len(bounds) == 4:
+            info["swLat"], info["swLon"], info["neLat"], info["neLon"] = (
+                float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3])
+            )
+        center = getattr(self._source, "center", None)
+        if center and len(center) >= 2:
+            info["centerLat"] = float(center[0])
+            info["centerLon"] = float(center[1])
+            if len(center) >= 3:
+                info["centerZoom"] = int(center[2])
+        elif bounds and len(bounds) == 4:
+            info["centerLat"] = (float(bounds[0]) + float(bounds[2])) / 2.0
+            info["centerLon"] = (float(bounds[1]) + float(bounds[3])) / 2.0
+            info["centerZoom"] = max(
+                info["minZoom"], min(info["maxZoom"], (info["minZoom"] + info["maxZoom"]) // 2)
+            )
+        return info
+
+    def _clear_tile_caches(self) -> None:
+        with self._cache_lock:
+            self._cache.clear()
+            self._cache_order.clear()
+            self._offline_inflight.clear()
+            self._offline_missing.clear()
+        self._offline_dir_cache = None
+
+    def _close_source(self) -> None:
+        if self._source is not None:
+            close_fn = getattr(self._source, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._source = None
+
+    @Slot(str, result=bool)
+    def setTileSource(self, path_or_url: str) -> bool:  # noqa: N802
+        """Load or clear an offline tile archive (.pmtiles/.mbtiles/.sqlite) or
+        XYZ directory at runtime and persist the choice via QSettings."""
+        from app.bridge.settings import app_settings
+
+        raw = str(path_or_url or "").strip()
+        if raw.startswith("file:"):
+            raw = QUrl(raw).toLocalFile()
+
+        if not raw:
+            self._close_source()
+            self._source_path = ""
+            self._source_error = ""
+            self._clear_tile_caches()
+            s = app_settings()
+            s.setValue("map/tileSourcePath", "")
+            s.sync()
+            self.sourceChanged.emit()
+            self.availableChanged.emit()
+            self.onlineChanged.emit()
+            return True
+
+        src, err = tiles.open_tile_source(raw)
+        if src is None:
+            self._source_error = err or "failed to open tile source"
+            self.sourceChanged.emit()
+            return False
+
+        self._close_source()
+        self._clear_tile_caches()
+        self._source = src
+        self._source_path = str(Path(raw).expanduser())
+        self._source_error = ""
+        s = app_settings()
+        s.setValue("map/tileSourcePath", self._source_path)
+        s.sync()
+        print(f"[map] offline tiles: {src.name}")
+        self.sourceChanged.emit()
+        self.availableChanged.emit()
+        self.onlineChanged.emit()
+        return True
 
     @Property(bool, notify=availableChanged)
     def available(self) -> bool:  # noqa: N802

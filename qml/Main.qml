@@ -16,19 +16,24 @@ ApplicationWindow {
     id: root
     width: 1600
     height: 950
-    minimumWidth: 1120
-    minimumHeight: 700
+    minimumWidth: 800
+    minimumHeight: 480
     visible: true
     title: qsTr("Ghost Controller")
     color: Token.color_hud_videoBg
 
-    // "flight" | "map" | "planner"
+    // "flight" | "map" | "planner" | "params"
     property string viewMode: "flight"
     property bool videoOpen: false
 
     function setView(v) { viewMode = v }
 
-    Shortcut { sequence: "Escape"; onActivated: if (root.viewMode !== "flight") root.setView("flight") }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.active && !paramsWindow.active && root.viewMode !== "flight"
+                 && (!paramsLoader.item || paramsLoader.item.editing === "")
+        onActivated: root.setView("flight")
+    }
 
     // ---- flight HUD (always mounted: it owns the live video) ----------------------
     FlightView {
@@ -63,16 +68,37 @@ ApplicationWindow {
         function onCloseRequested() { root.setView("flight") }
     }
 
-    // ---- persistent chrome: the planner has its own bar, so hide this one there -----
+    Loader {
+        id: paramsLoader
+        anchors.fill: parent
+        active: root.viewMode === "params"
+        source: "views/ParamsView.qml"
+        z: 25
+    }
+    Connections {
+        target: paramsLoader.item
+        function onCloseRequested() { root.setView("flight") }
+        function onOpenConnection() { root.setView("flight"); linkDialog.open() }
+    }
+
+    // ---- persistent chrome: planner/in-app params use full screen ---------------
     TopBar {
         id: topBar
         anchors { top: parent.top; left: parent.left; right: parent.right }
         height: Token.dimension_hud_topBarHeight
-        visible: root.viewMode !== "planner"
+        visible: root.viewMode !== "planner" && root.viewMode !== "params"
         z: 20
         onOpenPlanner: root.setView("planner")
         onOpenVideo: root.videoOpen = true
-        onOpenParams: { paramsWindow.show(); paramsWindow.raise(); paramsWindow.requestActivate() }
+        onOpenParams: {
+            var useDocked = ((typeof Touch !== "undefined") && Touch !== null && (Touch.touchMode || Touch.singleWindow))
+                            || root.width < 1020
+            if (useDocked) {
+                root.setView("params")
+            } else {
+                paramsWindow.show(); paramsWindow.raise(); paramsWindow.requestActivate()
+            }
+        }
         onOpenLink: linkDialog.open()
     }
 
@@ -85,11 +111,19 @@ ApplicationWindow {
     }
 
     VideoSourcePanel {
-        open: root.videoOpen && root.viewMode !== "planner"
+        open: root.videoOpen && root.viewMode !== "planner" && root.viewMode !== "params"
         anchors { right: parent.right; bottom: parent.bottom; rightMargin: 12 + Token.dimension_hud_tapeWidth; bottomMargin: 56 }
         z: 30
         maxHeight: parent.height - 56 - 64
         onCloseRequested: root.videoOpen = false
+    }
+
+    // ---- built-in on-screen keyboard / numeric keypad (lives on Overlay so it
+    // stays above popups like LinkDialog & BatteryIndicator) ----------------
+    TouchKeyboard {
+        parent: Overlay.overlay
+        anchors.fill: parent
+        z: 200
     }
 
     // ---- notices: alerts + command feedback ---------------------------------------------

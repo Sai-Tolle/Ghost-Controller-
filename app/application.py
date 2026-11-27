@@ -167,6 +167,8 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     link = LinkController(runtime)
     radios = RadioSystems(video, link)
     params = ParamController(runtime)
+    from app.bridge.touch import TouchController
+    touch = TouchController(app)
     engine.rootContext().setContextProperty("AppInfo", app_info)
     engine.rootContext().setContextProperty("Telemetry", telemetry)
     engine.rootContext().setContextProperty("Vehicle", vehicle)
@@ -178,6 +180,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     engine.rootContext().setContextProperty("Link", link)
     engine.rootContext().setContextProperty("Radios", radios)
     engine.rootContext().setContextProperty("Params", params)
+    engine.rootContext().setContextProperty("Touch", touch)
     # NOTE: no image://map provider any more — tiles load as file:// URLs
     # (MapBridge.tileUrl). A Python image provider runs on Qt's pixmap-reader
     # thread and could deadlock against Python on the GUI thread.
@@ -194,11 +197,12 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
         connected = bool(frame.get("connected"))
         if not connected:
             _home_latched["armed_for"] = False  # re-latch on next link
+            mission.clear_gps_home()
             return
         if _home_latched["armed_for"]:
             return
         if frame.get("lat") is not None and frame.get("lon") is not None:
-            mission.set_home(frame["lat"], frame["lon"])
+            mission.set_home(frame["lat"], frame["lon"], source="gps")
             _home_latched["armed_for"] = True
 
     telemetry.telemetryChanged.connect(_sync_home)

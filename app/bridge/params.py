@@ -375,7 +375,7 @@ class ParamController(QObject):
         """Window opened: download once if idle/error, or resume if partial."""
         if self._mgr is None:
             return
-        if not self._params and self._state in ("idle", "error"):
+        if self._state in ("idle", "error"):
             self.refresh()
         elif self._state == "partial":
             self.retryMissing()

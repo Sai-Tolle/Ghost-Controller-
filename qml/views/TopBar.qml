@@ -189,6 +189,31 @@ Rectangle {
                             current: Theme.preference
                             onPicked: function(id) { Theme.setPreference(id) }
                         }
+                        Item {
+                            objectName: "touchEdgeToggle"
+                            width: parent.width - 20; height: 32
+                            Text {
+                                anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                text: "Touch / Edge Mode"
+                                font.pixelSize: 12; color: Token.color_ui_text
+                            }
+                            Rectangle {
+                                readonly property bool on: (typeof Touch !== "undefined") && Touch !== null && Touch.touchMode
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                width: 40; height: 24; radius: 12
+                                color: on ? Token.color_accent_primary : Token.color_ui_fillPressed
+                                Rectangle {
+                                    width: 18; height: 18; radius: 9
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: parent.on ? parent.width - width - 3 : 3
+                                    color: "#FFFFFF"
+                                }
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: if (typeof Touch !== "undefined" && Touch !== null) Touch.setTouchMode(!Touch.touchMode)
+                            }
+                        }
                         Text {
                             topPadding: 6
                             text: "HUD Color"

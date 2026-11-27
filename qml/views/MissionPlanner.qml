@@ -96,6 +96,16 @@ Item {
             Mission.selectWaypoint(-1)
             root.selectedFenceIndex = index
         }
+        onUploadOverlayRequested: offlineMapPanel.openOverlayPicker()
+        onLoadTileArchiveRequested: offlineMapPanel.openTileArchivePicker()
+    }
+
+    OfflineMapPanel {
+        id: offlineMapPanel
+        anchors.top: parent.top; anchors.topMargin: root.barH + 12
+        anchors.right: parent.right; anchors.rightMargin: 12
+        mapView: map
+        z: 25
     }
 
     // survey footprint preview (the old handler used an undefined `ctx` and

@@ -175,6 +175,20 @@ class PmtilesSource:
         self._internal_compression = header[97]
         self._tile_compression = header[98]
         self.min_zoom, self.max_zoom = header[100], header[101]
+        min_lon_e7, min_lat_e7, max_lon_e7, max_lat_e7 = struct.unpack_from("<iiii", header, 102)
+        cen_z = header[118]
+        cen_lon_e7, cen_lat_e7 = struct.unpack_from("<ii", header, 119)
+        self.bounds: tuple[float, float, float, float] | None = (
+            (min_lat_e7 / 1e7, min_lon_e7 / 1e7, max_lat_e7 / 1e7, max_lon_e7 / 1e7)
+            if (min_lon_e7 or min_lat_e7 or max_lon_e7 or max_lat_e7)
+            and min_lon_e7 < max_lon_e7 and min_lat_e7 < max_lat_e7
+            else None
+        )
+        self.center: tuple[float, float, int] | None = (
+            (cen_lat_e7 / 1e7, cen_lon_e7 / 1e7, int(cen_z))
+            if (cen_lon_e7 or cen_lat_e7)
+            else None
+        )
         self.name = f"pmtiles:{path.name}"
         self._root: list[dict] = self._read_dir(self._root_off, self._root_len)
 
@@ -271,6 +285,29 @@ class MbtilesSource:
             zs = []
         self.min_zoom = min(zs) if zs else 0
         self.max_zoom = max(zs) if zs else 22
+        self.bounds: tuple[float, float, float, float] | None = None
+        self.center: tuple[float, float, int] | None = None
+        try:
+            meta = dict(self._db.execute("SELECT name, value FROM metadata").fetchall())
+        except sqlite3.Error:
+            meta = {}
+        if "bounds" in meta:
+            try:
+                parts = [float(x.strip()) for x in str(meta["bounds"]).split(",")]
+                if len(parts) == 4 and parts[0] < parts[2] and parts[1] < parts[3]:
+                    # MBTiles metadata bounds order: left(swLon), bottom(swLat), right(neLon), top(neLat)
+                    self.bounds = (parts[1], parts[0], parts[3], parts[2])
+            except (TypeError, ValueError):
+                pass
+        if "center" in meta:
+            try:
+                parts = [float(x.strip()) for x in str(meta["center"]).split(",")]
+                if len(parts) >= 2:
+                    cz = int(parts[2]) if len(parts) >= 3 else (self.min_zoom + self.max_zoom) // 2
+                    # MBTiles metadata center order: lon, lat, zoom
+                    self.center = (parts[1], parts[0], cz)
+            except (TypeError, ValueError):
+                pass
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         tms_y = (1 << z) - 1 - y
@@ -305,9 +342,40 @@ class XyzDirSource:
         self.name = f"xyz:{root.name}"
         # Scan the zoom dirs present on disk so the map view can clamp its
         # zoom to real coverage (empty dir → permissive 0..22).
-        zs = [int(d.name) for d in root.iterdir() if d.is_dir() and d.name.isdigit()]
-        self.min_zoom = min(zs) if zs else 0
-        self.max_zoom = max(zs) if zs else 22
+        zs = sorted(int(d.name) for d in root.iterdir() if d.is_dir() and d.name.isdigit())
+        self.min_zoom = zs[0] if zs else 0
+        self.max_zoom = zs[-1] if zs else 22
+        self.bounds: tuple[float, float, float, float] | None = None
+        self.center: tuple[float, float, int] | None = None
+        if zs:
+            self._infer_extent(zs[0], zs[-1])
+
+    def _infer_extent(self, z_lo: int, z_hi: int) -> None:
+        import math
+        try:
+            zdir = self._root / str(z_lo)
+            xs = sorted(int(d.name) for d in zdir.iterdir() if d.is_dir() and d.name.isdigit())
+            if not xs:
+                return
+            ys: list[int] = []
+            for x in (xs[0], xs[len(xs) // 2], xs[-1]):
+                for f in (zdir / str(x)).iterdir():
+                    if f.is_file() and f.suffix.lower() in self._EXTS and f.stem.isdigit():
+                        ys.append(int(f.stem))
+            if not ys:
+                return
+            x0, x1 = xs[0], xs[-1] + 1
+            y0, y1 = min(ys), max(ys) + 1
+            n = float(1 << z_lo)
+            sw_lon = x0 / n * 360.0 - 180.0
+            ne_lon = x1 / n * 360.0 - 180.0
+            ne_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y0 / n))))
+            sw_lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y1 / n))))
+            self.bounds = (sw_lat, sw_lon, ne_lat, ne_lon)
+            cz = max(self.min_zoom, min(z_hi, max(13, z_lo)))
+            self.center = ((sw_lat + ne_lat) / 2.0, (sw_lon + ne_lon) / 2.0, cz)
+        except OSError:
+            pass
 
     def tile(self, z: int, x: int, y: int) -> bytes | None:
         for ext in self._EXTS:
@@ -361,11 +429,19 @@ def autodetect_map_source() -> str:
     maps = here / "maps"
     if not maps.is_dir():
         return ""
+    enable_zurich = os.environ.get("GH_ENABLE_ZURICH_MAP", "") == "1"
     # Archives dropped into maps/ are first-class sources too.
-    for archive in sorted(maps.glob("*.pmtiles")) + sorted(maps.glob("*.mbtiles")):
-        return str(archive)
+    archives = [
+        a for a in (sorted(maps.glob("*.pmtiles")) + sorted(maps.glob("*.mbtiles")))
+        if enable_zurich or a.stem.lower() != "osm-zurich"
+    ]
+    if archives:
+        return str(archives[0])
     try:
-        entries = list(maps.iterdir())
+        entries = [
+            e for e in maps.iterdir()
+            if enable_zurich or e.name.lower() != "osm-zurich"
+        ]
     except OSError:
         return ""
     if entries:

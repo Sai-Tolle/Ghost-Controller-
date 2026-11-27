@@ -10,7 +10,8 @@ Popup {
     objectName: "linkDialog"
     modal: true
     focus: true
-    width: 470
+    width: Math.min(470, (Overlay.overlay ? Overlay.overlay.width : 800) - 24)
+    height: Math.min(linkCol.implicitHeight + 36, (Overlay.overlay ? Overlay.overlay.height : 600) - 24)
     padding: 18
     anchors.centerIn: Overlay.overlay
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -67,8 +68,16 @@ Popup {
     }
     Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.45) }
 
-    contentItem: Column {
-        spacing: 12
+    contentItem: Flickable {
+        id: linkFlick
+        clip: true
+        contentWidth: width
+        contentHeight: linkCol.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: linkCol
+            width: linkFlick.width
+            spacing: 12
 
         PanelTitle { width: parent.width; text: "Connection"; onClosed: root.close() }
 
@@ -269,5 +278,6 @@ Popup {
             TextButton { label: "Save"; width: 80; onClicked: root.commit(false) }
             TextButton { label: "Close"; width: 80; onClicked: root.close() }
         }
+    }
     }
 }

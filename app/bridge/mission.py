@@ -179,7 +179,9 @@ class MissionController(QObject):
         self._orbit_velocity = 2.0
         self._last_result: dict = {"command": "", "result": None}
         self._orbit_target: list[float] | None = None   # [lat, lon, radius]
-        self._home = list(DEFAULT_HOME)
+        self._home = [0.0, 0.0]
+        self._home_set = False
+        self._home_source = "none"
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
@@ -340,13 +342,34 @@ class MissionController(QObject):
     def home(self) -> list:  # noqa: N802
         return list(self._home)
 
+    @Property(bool, notify=homeChanged)
+    def hasHome(self) -> bool:  # noqa: N802
+        return self._home_set
+
+    @Property(str, notify=homeChanged)
+    def homeSource(self) -> str:  # noqa: N802
+        return self._home_source
+
     @Property(bool, constant=True)
     def commandable(self) -> bool:  # noqa: N802
         return self._runtime is not None
 
-    def set_home(self, lat: float, lon: float) -> None:
-        if (lat, lon) != tuple(self._home):
+    def set_home(self, lat: float, lon: float, source: str = "gps") -> None:
+        if (lat, lon) != tuple(self._home) or not self._home_set or source != self._home_source:
             self._home = [float(lat), float(lon)]
+            self._home_set = True
+            self._home_source = source
+            self.homeChanged.emit()
+
+    @Slot(float, float)
+    def setManualHome(self, lat: float, lon: float) -> None:  # noqa: N802
+        self.set_home(lat, lon, source="manual")
+
+    def clear_gps_home(self) -> None:
+        if self._home_set and self._home_source == "gps" and not self._waypoints:
+            self._home = [0.0, 0.0]
+            self._home_set = False
+            self._home_source = "none"
             self.homeChanged.emit()
 
     # ---- plan editing (QML slots) ---------------------------------------------
@@ -355,7 +378,7 @@ class MissionController(QObject):
     def beginPlan(self) -> None:  # noqa: N802
         """Planner entry point: seed the first waypoint at home if empty so
         'click map to add waypoints' always extends a visible plan."""
-        if not self._waypoints:
+        if not self._waypoints and self._home_set:
             self.addWaypointAt(self._home[0] + 0.0008, self._home[1] + 0.0008)
 
     @Slot(float, float)
