@@ -6,7 +6,10 @@ from collections import deque
 from pymavlink import mavutil
 
 from mavlink.command_guard import CommandType
-from mavlink.mode_manager import get_mode_map
+from mavlink.mode_manager import decode_mode, get_mode_map
+
+_POS_MASK_XYZ = 0x0DF8      # ignore vx/vy/vz, afx/afy/afz, yaw, yaw_rate
+_POS_MASK_XYZ_YAW = 0x09F8  # ignore vx/vy/vz, afx/afy/afz, yaw_rate (keep yaw)
 
 _RESULT_NAMES = {
     0: "ACCEPTED", 1: "TEMPORARILY_REJECTED", 2: "DENIED", 3: "UNSUPPORTED",
@@ -38,6 +41,9 @@ class CommandHandler:
         self.mission_ack_queue = deque(maxlen=64)    # bounded (was an unbounded list)
         self.heartbeat_queue = deque(maxlen=8)       # idem — grew ~6 msgs/s forever
         self.position_queue = deque(maxlen=8)
+        self.local_position_queue = deque(maxlen=8)
+        self.attitude_queue = deque(maxlen=8)
+        self.gps_raw_queue = deque(maxlen=8)
 
     # ------------------------------------------------------------------ plumbing
     def _get_master(self):
@@ -65,12 +71,56 @@ class CommandHandler:
             self.heartbeat_queue.append(msg)
         elif msg_type == "GLOBAL_POSITION_INT":
             self.position_queue.append((time.monotonic(), msg))
+        elif msg_type == "LOCAL_POSITION_NED":
+            self.local_position_queue.append((time.monotonic(), msg))
+        elif msg_type == "ATTITUDE":
+            self.attitude_queue.append((time.monotonic(), msg))
+        elif msg_type == "GPS_RAW_INT":
+            self.gps_raw_queue.append((time.monotonic(), msg))
 
     def _latest_position(self):
         if not self.position_queue:
             return None
         ts, msg = self.position_queue[-1]
         return msg if time.monotonic() - ts <= POSITION_MAX_AGE_S else None
+
+    def _latest_local_pos(self):
+        if not self.local_position_queue:
+            return None
+        ts, msg = self.local_position_queue[-1]
+        return msg if time.monotonic() - ts <= POSITION_MAX_AGE_S else None
+
+    def _latest_yaw(self) -> float:
+        if self.attitude_queue:
+            ts, msg = self.attitude_queue[-1]
+            if time.monotonic() - ts <= POSITION_MAX_AGE_S:
+                return float(msg.yaw)
+        return 0.0
+
+    def _has_valid_gps(self) -> bool:
+        now = time.monotonic()
+        if self.gps_raw_queue:
+            ts, g = self.gps_raw_queue[-1]
+            if now - ts <= POSITION_MAX_AGE_S and int(getattr(g, "fix_type", 0) or 0) >= 3:
+                return True
+        pos = self._latest_position()
+        if pos is not None and (getattr(pos, "lat", 0) != 0 or getattr(pos, "lon", 0) != 0):
+            return True
+        return False
+
+    def _current_mode(self) -> str:
+        if not self.heartbeat_queue:
+            return "UNKNOWN"
+        hb = self.heartbeat_queue[-1]
+        ap = self._get_autopilot()
+        if self.mode_registry is not None:
+            return self.mode_registry.decode_mode(hb.custom_mode, ap)
+        return decode_mode(hb.custom_mode, ap)
+
+    def _mode_exists(self, mode: str) -> bool:
+        if self.mode_registry is not None and self.mode_registry.resolve(mode) is not None:
+            return True
+        return mode in self._get_mode_map()
 
     def _is_armed(self):
         if not self.heartbeat_queue:
@@ -217,18 +267,44 @@ class CommandHandler:
         if not 1.0 <= altitude <= 120.0:
             return {"error": "Takeoff altitude must be 1-120 m"}
 
-        # Check BEFORE touching the vehicle. The old order switched to HOLD
-        # (aborting any running mission) and armed first, and only then
-        # discovered "Already airborne".
         pos = self._latest_position()
-        if pos is None:
+        lpos = self._latest_local_pos()
+        has_gps = self._has_valid_gps()
+        if pos is not None:
+            rel = pos.relative_alt / 1000.0
+        elif lpos is not None:
+            rel = -float(lpos.z)
+        else:
             return {"error": "No position data"}
-        rel = pos.relative_alt / 1000.0
         if rel > 0.5:
             return {"error": "Already airborne"}
 
         autopilot = self._get_autopilot()
-        res = self.set_mode("GUIDED" if autopilot == "ArduPilot" else "HOLD")
+        if autopilot == "PX4" and not has_gps:
+            # GPS-denied FlowRange/VIO takeoff via native PX4 GUIDED_NOGPS + single-shot local NED
+            if lpos is None:
+                return {"error": "No local position (FlowRange) for GPS-denied takeoff"}
+            if self._current_mode() != "GUIDED_NOGPS":
+                res = self.set_mode("GUIDED_NOGPS")
+                if "error" in res:
+                    return res
+                time.sleep(0.25)
+            if self._is_armed() is not True:
+                res = self.arm()
+                if "error" in res:
+                    return res
+                time.sleep(0.2)
+            lpos_now = self._latest_local_pos() or lpos
+            target_z = float(lpos_now.z) - altitude
+            if not self._send_local_target(float(lpos_now.x), float(lpos_now.y), target_z):
+                return {"error": "Not connected"}
+            return {"status": f"Guided No-GPS takeoff to {altitude:.1f} m"}
+
+        if autopilot == "ArduPilot":
+            target_mode = "GUIDED" if has_gps else "GUIDED_NOGPS"
+        else:
+            target_mode = "HOLD"
+        res = self.set_mode(target_mode)
         if "error" in res:
             return res
 
@@ -242,6 +318,8 @@ class CommandHandler:
         if autopilot == "ArduPilot":
             target = altitude                              # relative to home
         else:
+            if pos is None:
+                return {"error": "No global position data for NAV_TAKEOFF"}
             # PX4 reads NAV_TAKEOFF altitude as AMSL. Relative+offset put the
             # target below ground anywhere above sea level.
             home_amsl = pos.alt / 1000.0 - rel
@@ -249,6 +327,144 @@ class CommandHandler:
         nan = float("nan")                                 # NaN lat/lon = "here"
         ack = self._long(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, nan, nan, nan, target)
         return self._verdict(ack, f"Takeoff to {altitude:.0f} m", "takeoff")
+
+    # ------------------------------------------------------------ GUIDED / RTL
+    def _send_local_target(self, x: float, y: float, z: float, yaw: float | None = None) -> bool:
+        master, ts, tc = self._get_master()
+        if not master:
+            return False
+        yaw_ok = yaw is not None and math.isfinite(float(yaw))
+        mask = _POS_MASK_XYZ_YAW if yaw_ok else _POS_MASK_XYZ
+        yaw_val = float(yaw) if yaw_ok else 0.0
+        return bool(self.mav_conn.send_mavlink(
+            "set_position_target_local_ned_send",
+            0, ts, tc,
+            mavutil.mavlink.MAV_FRAME_LOCAL_NED,
+            mask,
+            float(x), float(y), float(z),
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            yaw_val, 0.0,
+        ))
+
+    def _send_global_target(self, lat: float, lon: float, rel_alt: float, yaw: float | None = None) -> bool:
+        master, ts, tc = self._get_master()
+        if not master:
+            return False
+        yaw_ok = yaw is not None and math.isfinite(float(yaw))
+        mask = _POS_MASK_XYZ_YAW if yaw_ok else _POS_MASK_XYZ
+        yaw_val = float(yaw) if yaw_ok else 0.0
+        return bool(self.mav_conn.send_mavlink(
+            "set_position_target_global_int_send",
+            0, ts, tc,
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            mask,
+            int(round(float(lat) * 1e7)),
+            int(round(float(lon) * 1e7)),
+            float(rel_alt),
+            0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0,
+            yaw_val, 0.0,
+        ))
+
+    def goto_global(self, lat, lon, alt=15.0, yaw=None):
+        try:
+            lat = float(lat)
+            lon = float(lon)
+            alt = float(alt)
+        except (TypeError, ValueError):
+            return {"error": "Invalid Go-To coordinates or altitude"}
+        if not math.isfinite(lat) or not math.isfinite(lon) or not 0.5 <= alt <= 500.0:
+            return {"error": "Go-To altitude must be 0.5-500 m with finite lat/lon"}
+        if self._is_armed() is False:
+            return {"error": "Vehicle is not armed"}
+        if not self._has_valid_gps():
+            return {"error": "Global Go-To requires GPS lock (use local nudge in GPS-denied mode)"}
+        if self._current_mode() != "GUIDED":
+            res = self.set_mode("GUIDED")
+            if "error" in res:
+                return res
+            time.sleep(0.15)
+        if not self._send_global_target(lat, lon, alt, yaw=yaw):
+            return {"error": "Not connected"}
+        return {"status": f"Guided Go-To {lat:.5f}, {lon:.5f} @ {alt:.1f} m"}
+
+    def goto_local(self, north, east, alt_m, yaw=None):
+        try:
+            north = float(north)
+            east = float(east)
+            alt_m = float(alt_m)
+        except (TypeError, ValueError):
+            return {"error": "Invalid local NED target"}
+        if not all(math.isfinite(v) for v in (north, east, alt_m)) or not 0.3 <= alt_m <= 200.0:
+            return {"error": "Local Go-To altitude must be 0.3-200 m"}
+        if self._is_armed() is False:
+            return {"error": "Vehicle is not armed"}
+        autopilot = self._get_autopilot()
+        has_gps = self._has_valid_gps()
+        if autopilot == "PX4":
+            target_mode = "GUIDED" if (has_gps and self._current_mode() != "GUIDED_NOGPS") else "GUIDED_NOGPS"
+        elif autopilot == "ArduPilot":
+            if not has_gps:
+                return {"error": "ArduPilot NED position targets require GPS or local position in GUIDED"}
+            target_mode = "GUIDED"
+        else:
+            return {"error": "Unknown autopilot"}
+        if self._current_mode() != target_mode:
+            res = self.set_mode(target_mode)
+            if "error" in res:
+                return res
+            time.sleep(0.15)
+        if not self._send_local_target(north, east, -alt_m, yaw=yaw):
+            return {"error": "Not connected"}
+        return {"status": f"Guided Local ({north:+.1f}N, {east:+.1f}E, {alt_m:.1f}m)"}
+
+    def nudge(self, forward_m=0.0, right_m=0.0, up_m=0.0):
+        try:
+            fwd = float(forward_m)
+            right = float(right_m)
+            up = float(up_m)
+        except (TypeError, ValueError):
+            return {"error": "Invalid nudge offset"}
+        if not all(math.isfinite(v) for v in (fwd, right, up)):
+            return {"error": "Invalid nudge offset"}
+        if self._is_armed() is False:
+            return {"error": "Vehicle is not armed"}
+        lpos = self._latest_local_pos()
+        if lpos is None:
+            return {"error": "No local position data (LOCAL_POSITION_NED)"}
+        yaw = self._latest_yaw()
+        cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+        d_north = fwd * cos_y - right * sin_y
+        d_east = fwd * sin_y + right * cos_y
+        tx = float(lpos.x) + d_north
+        ty = float(lpos.y) + d_east
+        tz = float(lpos.z) - up
+        target_alt = max(0.3, -tz)
+        return self.goto_local(tx, ty, target_alt)
+
+    def traceback(self):
+        autopilot = self._get_autopilot()
+        if autopilot == "PX4":
+            if not self._mode_exists("TRACEBACK"):
+                return {"error": "TRACEBACK mode not available on this firmware"}
+            return self.set_mode("TRACEBACK")
+        if self._mode_exists("SMART_RTL"):
+            return self.set_mode("SMART_RTL")
+        return self.rtl()
+
+    def hold(self):
+        autopilot = self._get_autopilot()
+        has_gps = self._has_valid_gps()
+        if autopilot == "PX4":
+            if has_gps:
+                return self.set_mode("LOITER")
+            if self._latest_local_pos() is not None and self._mode_exists("GUIDED_NOGPS"):
+                return self.set_mode("GUIDED_NOGPS")
+            return self.set_mode("ALTCTL")
+        if autopilot == "ArduPilot":
+            return self.set_mode("LOITER" if has_gps else "ALT_HOLD")
+        return self.set_mode("LOITER")
 
     # ---------------------------------------------------------------------- LAND
     def land(self):
@@ -262,6 +478,11 @@ class CommandHandler:
         return self._verdict(ack, "Landing", "land")
 
     def rtl(self):
+        if self._get_autopilot() == "PX4" and not self._has_valid_gps() and self._mode_exists("TRACEBACK"):
+            res = self.set_mode("TRACEBACK")
+            if "error" in res:
+                return res
+            return {"status": "Traceback (Smart RTL) triggered — no GPS"}
         ack = self._long(mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH)
         return self._verdict(ack, "RTL triggered", "RTL")
 

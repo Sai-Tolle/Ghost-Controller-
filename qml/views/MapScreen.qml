@@ -13,12 +13,20 @@ Item {
 
     readonly property var tm: Telemetry.telemetry
     readonly property real topInset: Token.dimension_hud_topBarHeight
+    property bool gotoArmed: false
 
     MapView {
         id: map
         anchors.fill: parent
         onUploadOverlayRequested: uploadPanel.openOverlayPicker()
         onLoadTileArchiveRequested: uploadPanel.openTileArchivePicker()
+        onMapClicked: function(lat, lon) {
+            if (!root.gotoArmed) return
+            root.gotoArmed = false
+            var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
+                      ? root.tm.altitude : Vehicle.takeoffAltitude
+            Vehicle.gotoGlobal(lat, lon, alt)
+        }
     }
 
     // ---- FLIGHT DATA (top left) ------------------------------------------------------------
@@ -135,6 +143,30 @@ Item {
         anchors.right: parent.right; anchors.rightMargin: 12
         spacing: 8
         z: 5
+        Rectangle {
+            objectName: "mapGotoBtn"
+            visible: root.tm.connected && root.tm.armed && typeof root.tm.lat === "number"
+            width: gotoRow.implicitWidth + 24; height: 36; radius: 18
+            color: root.gotoArmed ? Token.color_accent_primary
+                 : gotoHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
+            border.width: 1
+            border.color: root.gotoArmed ? Token.color_accent_primary : Token.color_ui_line
+            Row {
+                id: gotoRow
+                anchors.centerIn: parent
+                spacing: 6
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "location"; size: 15
+                       color: root.gotoArmed ? "#FFFFFF" : Token.color_accent_primary }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.gotoArmed ? "Tap Map to Go…" : "Fly Here"
+                    font.pixelSize: 13; font.weight: Font.Medium
+                    color: root.gotoArmed ? "#FFFFFF" : Token.color_ui_text
+                }
+            }
+            HoverHandler { id: gotoHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.gotoArmed = !root.gotoArmed }
+        }
         Rectangle {
             width: offRow.implicitWidth + 28; height: 36; radius: 18
             color: offHover.hovered || uploadPanel.visible ? Token.color_ui_glassStrong : Token.color_ui_glass

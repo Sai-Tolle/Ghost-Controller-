@@ -201,6 +201,26 @@ Item {
                 label: "RTL"
                 onClicked: Vehicle.rtl()
             }
+            HudCmdButton {
+                objectName: "holdBtn"
+                Layout.fillWidth: true; Layout.preferredHeight: 40
+                label: "Hold"
+                onClicked: Vehicle.hold()
+            }
+            HudCmdButton {
+                objectName: "tracebackBtn"
+                Layout.fillWidth: true; Layout.preferredHeight: 40
+                label: "Traceback"
+                tone: "primary"
+                onClicked: Vehicle.traceback()
+            }
+        }
+        HudCmdButton {
+            objectName: "nudgeToggleBtn"
+            visible: root.link && root.tm.armed
+            width: parent.width
+            label: nudgePad.visible ? "Hide Guided Move" : "Guided Move (Nudge) ›"
+            onClicked: nudgePad.visible = !nudgePad.visible
         }
         HudCmdButton {
             width: parent.width
@@ -215,6 +235,49 @@ Item {
             sublabel: "Double-click"
             tone: "danger"
             onDoubleClicked: Vehicle.kill()
+        }
+    }
+
+    // ---- Guided local nudge pad (works in both GUIDED and GUIDED_NOGPS) ----
+    Rectangle {
+        id: nudgePad
+        objectName: "nudgePad"
+        visible: false
+        enabled: root.link && root.tm.armed
+        anchors.left: parent.left; anchors.leftMargin: 292
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+        width: 232
+        height: nudgeCol.implicitHeight + 28
+        radius: Token.dimension_radius_xl
+        color: Token.color_ui_glassStrong
+        border.width: 1; border.color: Token.color_ui_line
+        property real stepM: 2.0
+        SoftShadow { visible: true }
+
+        Column {
+            id: nudgeCol
+            anchors.fill: parent; anchors.margins: 14
+            spacing: 8
+            Item {
+                width: parent.width; height: 22
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "Guided Move"; font.pixelSize: 13; font.weight: Font.DemiBold; color: Token.color_ui_text }
+                SegControl {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                    width: 112
+                    options: [{ id: "1", label: "1m" }, { id: "2", label: "2m" }, { id: "5", label: "5m" }]
+                    current: String(nudgePad.stepM)
+                    onPicked: function(id) { nudgePad.stepM = Number(id) }
+                }
+            }
+            GridLayout {
+                width: parent.width; columns: 3; columnSpacing: 6; rowSpacing: 6
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Up +" + nudgePad.stepM + "m"; onClicked: Vehicle.nudge(0, 0, Math.min(2, nudgePad.stepM)) }
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Fwd"; tone: "primary"; onClicked: Vehicle.nudge(nudgePad.stepM, 0, 0) }
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Dn -" + nudgePad.stepM + "m"; onClicked: Vehicle.nudge(0, 0, -Math.min(2, nudgePad.stepM)) }
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Left"; onClicked: Vehicle.nudge(0, -nudgePad.stepM, 0) }
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Back"; onClicked: Vehicle.nudge(-nudgePad.stepM, 0, 0) }
+                HudCmdButton { Layout.fillWidth: true; Layout.preferredHeight: 38; label: "Right"; onClicked: Vehicle.nudge(0, nudgePad.stepM, 0) }
+            }
         }
     }
 

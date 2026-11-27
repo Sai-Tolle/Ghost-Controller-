@@ -291,10 +291,34 @@ class VehicleController(QObject):
             self._runtime.rtl()
 
     @Slot()
+    def traceback(self) -> None:  # noqa: N802
+        """Trigger Traceback / Smart RTL breadcrumb return."""
+        if self._runtime is not None:
+            self._runtime.traceback()
+
+    @Slot()
     def hold(self) -> None:  # noqa: N802
-        """Stop and hover in place (PX4 Hold / ArduPilot Loiter)."""
+        """Stop and hover in place (PX4 Hold/Guided No-GPS or ArduPilot Loiter)."""
         if self._runtime is not None:
             self._runtime.hold()
+
+    @Slot(float, float, float)
+    def gotoGlobal(self, lat: float, lon: float, alt: float) -> None:  # noqa: N802
+        """Send single-shot Guided global Go-To setpoint."""
+        if self._runtime is not None:
+            self._runtime.goto_global(lat, lon, alt)
+
+    @Slot(float, float, float)
+    def gotoLocal(self, north: float, east: float, alt: float) -> None:  # noqa: N802
+        """Send single-shot Guided / Guided No-GPS local NED setpoint."""
+        if self._runtime is not None:
+            self._runtime.goto_local(north, east, alt)
+
+    @Slot(float, float, float)
+    def nudge(self, forward: float, right: float, up: float) -> None:  # noqa: N802
+        """Nudge vehicle relative to its current heading in metres."""
+        if self._runtime is not None:
+            self._runtime.nudge(forward, right, up)
 
     @Slot(float, float, float, float, float)
     def orbit(self, lat: float, lon: float, alt: float, radius: float, velocity: float) -> None:  # noqa: N802

@@ -201,16 +201,25 @@ def telemetry_worker(
         elif msg_type == "GLOBAL_POSITION_INT":
             # lat/lon (0,0) is "no fix yet", not Null Island: publishing it
             # teleported the map marker and latched planner HOME at (0,0).
-            has_pos = not (msg.lat == 0 and msg.lon == 0)
+            # When GPS has no global fix, prefer local_position / rangefinder
+            # for relative altitude so FlowRange flights don't show ~0.1m baro noise.
+            has_pos = gps_ok and not (msg.lat == 0 and msg.lon == 0)
             prev = state.get("position") or {}
+            lpos_cur = state.get("local_position")
+            rf_cur = state.get("rangefinder")
+            if has_pos:
+                alt_rel = msg.relative_alt / 1000.0
+            elif lpos_cur and (mono - local_pos_ts <= SENSOR_STALE_S):
+                alt_rel = float(lpos_cur["alt"])
+            elif rf_cur and rf_cur.get("valid") and (mono - rangefinder_ts <= SENSOR_STALE_S):
+                alt_rel = float(rf_cur["distance_m"])
+            else:
+                alt_rel = msg.relative_alt / 1000.0
             state["position"] = {
                 "lat": msg.lat / 1e7 if has_pos else None,
                 "lon": msg.lon / 1e7 if has_pos else None,
-                # HUD altitude is height ABOVE HOME. `msg.alt` is AMSL: on any
-                # site above ~0 m it made every normal landing look like a kill
-                # switch and broke the command guard's airborne checks.
-                "alt": msg.relative_alt / 1000.0,
-                "alt_msl": msg.alt / 1000.0,
+                "alt": alt_rel,
+                "alt_msl": (msg.alt / 1000.0) if has_pos else None,
                 "hdg": (msg.hdg / 100.0) if msg.hdg != UINT16_MAX else prev.get("hdg"),
             }
             global_pos_ts = mono
@@ -329,6 +338,8 @@ def telemetry_worker(
                 "z": round(float(msg.z), 3),
                 "alt": round(float(-msg.z), 2),
             }
+            if not gps_ok and state.get("position") is not None and state["position"].get("lat") is None:
+                state["position"] = {**state["position"], "alt": round(float(-msg.z), 2)}
             ekf_velocity_ts = mono
             local_pos_ts = mono
             stamps["velocity"] = mono

@@ -44,6 +44,14 @@ def command_worker(cmd_queue, command_handler, event_bus, mission_uploader, miss
         "TAKEOFF": lambda d: command_handler.takeoff(d.get("altitude", 10)),
         "LAND": lambda d: command_handler.land(),
         "RTL": lambda d: command_handler.rtl(),
+        "TRACEBACK": lambda d: command_handler.traceback(),
+        "HOLD": lambda d: command_handler.hold(),
+        "GOTO_GLOBAL": lambda d: command_handler.goto_global(
+            lat=d.get("lat"), lon=d.get("lon"), alt=d.get("alt", 15.0), yaw=d.get("yaw")),
+        "GOTO_LOCAL": lambda d: command_handler.goto_local(
+            north=d.get("north"), east=d.get("east"), alt_m=d.get("alt", 10.0), yaw=d.get("yaw")),
+        "NUDGE": lambda d: command_handler.nudge(
+            forward_m=d.get("forward", 0.0), right_m=d.get("right", 0.0), up_m=d.get("up", 0.0)),
         "MISSION_START": lambda d: command_handler.start_mission(),
         "ORBIT": lambda d: command_handler.orbit(
             lat=d.get("lat"), lon=d.get("lon"), alt=d.get("alt", 10.0),

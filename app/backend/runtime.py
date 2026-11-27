@@ -392,7 +392,18 @@ class BackendRuntime:
     def rtl(self) -> None:
         self._emergency("RTL", self.commands.rtl)
 
+    def traceback(self) -> None:
+        self._emergency("TRACEBACK", self.commands.traceback)
+
     def hold(self) -> None:
-        """Stop and hover in place (PX4 Hold / ArduPilot Loiter). Emergency
-        path: it must never queue behind a slow mission upload."""
-        self._emergency("HOLD", lambda: self.commands.set_mode("LOITER"))
+        """Stop and hover in place (PX4 Hold/Guided_NoGPS or ArduPilot Loiter)."""
+        self._emergency("HOLD", self.commands.hold)
+
+    def goto_global(self, lat: float, lon: float, alt: float) -> None:
+        self.submit("GOTO_GLOBAL", {"lat": float(lat), "lon": float(lon), "alt": float(alt)})
+
+    def goto_local(self, north: float, east: float, alt: float) -> None:
+        self.submit("GOTO_LOCAL", {"north": float(north), "east": float(east), "alt": float(alt)})
+
+    def nudge(self, forward_m: float, right_m: float, up_m: float) -> None:
+        self.submit("NUDGE", {"forward": float(forward_m), "right": float(right_m), "up": float(up_m)})
