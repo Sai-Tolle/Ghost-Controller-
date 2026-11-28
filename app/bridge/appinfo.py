@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property
+from PySide6.QtCore import Property, QObject
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,5 +26,5 @@ class AppInfoController(QObject):
         self._version = _read_version()
 
     @Property(str, constant=True)
-    def version(self) -> str:  # noqa: N802
+    def version(self) -> str:
         return self._version

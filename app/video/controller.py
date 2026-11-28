@@ -28,25 +28,26 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
+from app.bridge.settings import app_settings
+from app.video import thermal as _thermal
 from app.video.config import DEFAULT_RTP_PORT, MODES, UDP_MODES, VideoConfig
 from app.video.devices import list_capture_devices
-from app.video import thermal as _thermal
-from app.bridge.settings import app_settings
 from app.video.worker import URL_SCHEMES, FrameHub, VideoWorker, redact_url
+
 
 class VideoImageProvider(QQuickImageProvider):
     """Serves the newest frame as image://video/<seq> or image://video_pip/<seq>."""
 
-    def __init__(self, controller: "VideoController", attr: str = "_image") -> None:
+    def __init__(self, controller: VideoController, attr: str = "_image") -> None:
         super().__init__(QQuickImageProvider.Image)
         self._controller = controller
         self._attr = attr
 
-    def requestImage(self, id: str, size, requestedSize):  # noqa: N802
+    def requestImage(self, id: str, size, requestedSize):
         # PySide6 wants ONLY the QImage here — returning a tuple makes every
         # fetch fail ("Invalid return value ... got tuple"), so the panel
         # would never paint. Size is reported via the passed-in `size` object.
@@ -132,28 +133,28 @@ class VideoController(QObject):
     # ---- QML properties ---------------------------------------------------
 
     @Property(int, notify=frameChanged)
-    def frameSeq(self) -> int:  # noqa: N802
+    def frameSeq(self) -> int:
         """Frame counter — QML Image sources use image://video/<frameSeq>."""
         return self._frame_seq
 
     @Property(QImage, notify=frameChanged)
-    def frame(self) -> QImage:  # noqa: N802
+    def frame(self) -> QImage:
         return self._image
 
     @Property(bool, notify=frameChanged)
-    def hasFrame(self) -> bool:  # noqa: N802
+    def hasFrame(self) -> bool:
         return self._has_frame
 
     @Property(str, notify=statusChanged)
-    def state(self) -> str:  # noqa: N802
+    def state(self) -> str:
         return self._state
 
     @Property(str, notify=statusChanged)
-    def label(self) -> str:  # noqa: N802
+    def label(self) -> str:
         return self._label
 
     @Property(str, notify=statusChanged)
-    def sourceLabel(self) -> str:  # noqa: N802
+    def sourceLabel(self) -> str:
         mode = self._config.get_mode()
         if mode in UDP_MODES:
             return f"{mode}:{self._config.get_custom_url(mode) or self._config.default_url(mode)}"
@@ -165,26 +166,26 @@ class VideoController(QObject):
         return mode
 
     @Property(float, notify=statusChanged)
-    def fps(self) -> float:  # noqa: N802
+    def fps(self) -> float:
         return round(self._fps, 1)
 
     @Property(str, notify=frameChanged)
-    def resolution(self) -> str:  # noqa: N802
+    def resolution(self) -> str:
         """Last frame size as "WxH" (empty until the first frame)."""
         return self._resolution
 
     @Property(str, constant=True)
-    def rtpPort(self) -> str:  # noqa: N802
+    def rtpPort(self) -> str:
         return str(os.environ.get("GH_VIDEO_RTP_PORT", DEFAULT_RTP_PORT))
 
     @Property("QVariantMap", notify=statusChanged)
-    def customUrls(self) -> dict:  # noqa: N802
+    def customUrls(self) -> dict:
         """{mode: url} — bindable. The old customUrl() slot was evaluated once
         per delegate, so the URL badge and clear button never updated after SET."""
         return {m: redact_url(self._config.get_custom_url(m)) for m in UDP_MODES + ("rtsp", "mjpeg", "url")}
 
     @Property("QVariantList", constant=True)
-    def modeHints(self) -> list:  # noqa: N802
+    def modeHints(self) -> list:
         return [
             {"mode": "auto", "label": "Automatic", "hint": "Detects H.264 / H.265 RTP or MPEG-TS on UDP 5600"},
             {"mode": "udp_rtp", "label": "RTP H.264", "hint": "PX4 SITL / drone H.264 on UDP 5600"},
@@ -197,25 +198,25 @@ class VideoController(QObject):
         ]
 
     @Property("QVariantList", notify=devicesChanged)
-    def captureDevices(self) -> list:  # noqa: N802
+    def captureDevices(self) -> list:
         return list(self._devices)
 
     @Property(bool, notify=devicesChanged)
-    def scanningDevices(self) -> bool:  # noqa: N802
+    def scanningDevices(self) -> bool:
         return self._scanning
 
     @Property(str, notify=statusChanged)
-    def captureDevice(self) -> str:  # noqa: N802
+    def captureDevice(self) -> str:
         return self._config.get_custom_url("webcam") or self._config.default_url("webcam")
 
     # ---- thermal colouring -------------------------------------------------
 
     @Property("QVariantList", constant=True)
-    def thermalPalettes(self) -> list:  # noqa: N802
+    def thermalPalettes(self) -> list:
         return [dict(p, gradient=_thermal.palette_gradient(p["id"])) for p in _thermal.PALETTES]
 
     @Property(str, notify=statusChanged)
-    def thermalPalette(self) -> str:  # noqa: N802
+    def thermalPalette(self) -> str:
         """"off" or a palette id; anything else means the stream is treated
         as grayscale thermal and coloured here."""
         return self._palette
@@ -230,7 +231,7 @@ class VideoController(QObject):
         return self._isotherm
 
     @Slot(str)
-    def setThermalPalette(self, palette: str) -> None:  # noqa: N802
+    def setThermalPalette(self, palette: str) -> None:
         if palette not in _thermal.PALETTE_IDS or palette == self._palette:
             return
         self._palette = palette
@@ -238,7 +239,7 @@ class VideoController(QObject):
         self.statusChanged.emit()
 
     @Slot(int)
-    def setIsotherm(self, level: int) -> None:  # noqa: N802
+    def setIsotherm(self, level: int) -> None:
         level = int(level)
         level = level if 0 <= level <= 255 else -1
         if level == self._isotherm:
@@ -248,15 +249,15 @@ class VideoController(QObject):
         self.statusChanged.emit()
 
     @Property("QVariantList", constant=True)
-    def irModes(self) -> list:  # noqa: N802
+    def irModes(self) -> list:
         return [dict(m) for m in _thermal.IR_MODES]
 
     @Property(str, notify=statusChanged)
-    def irMode(self) -> str:  # noqa: N802
+    def irMode(self) -> str:
         return self._ir_mode
 
     @Slot(str)
-    def setIrMode(self, mode: str) -> None:  # noqa: N802
+    def setIrMode(self, mode: str) -> None:
         if mode not in _thermal.IR_MODE_IDS or mode == self._ir_mode:
             return
         self._ir_mode = mode
@@ -266,35 +267,35 @@ class VideoController(QObject):
     # ---- secondary PiP stream & MAVLink URI helpers -----------------------
 
     @Property(bool, notify=pipStatusChanged)
-    def pipEnabled(self) -> bool:  # noqa: N802
+    def pipEnabled(self) -> bool:
         return self._pip_mode != "off"
 
     @Property(bool, notify=pipFrameChanged)
-    def pipHasFrame(self) -> bool:  # noqa: N802
+    def pipHasFrame(self) -> bool:
         return self._pip_has_frame
 
     @Property(int, notify=pipFrameChanged)
-    def pipFrameSeq(self) -> int:  # noqa: N802
+    def pipFrameSeq(self) -> int:
         return self._pip_seq
 
     @Property(str, notify=pipStatusChanged)
-    def pipMode(self) -> str:  # noqa: N802
+    def pipMode(self) -> str:
         return self._pip_mode
 
     @Property(str, notify=pipStatusChanged)
-    def pipUrl(self) -> str:  # noqa: N802
+    def pipUrl(self) -> str:
         return redact_url(self._pip_url)
 
     @Property(str, notify=pipStatusChanged)
-    def pipLabel(self) -> str:  # noqa: N802
+    def pipLabel(self) -> str:
         return self._pip_label
 
     @Slot(result=QQuickImageProvider)
-    def pipProvider(self) -> QQuickImageProvider:  # noqa: N802
+    def pipProvider(self) -> QQuickImageProvider:
         return self._pip_provider
 
     @Slot(str, result=bool)
-    def applyStreamUri(self, uri: str) -> bool:  # noqa: N802
+    def applyStreamUri(self, uri: str) -> bool:
         """Switch primary video to a MAVLink VIDEO_STREAM_INFORMATION URI."""
         u = str(uri or "").strip()
         if not u:
@@ -312,7 +313,7 @@ class VideoController(QObject):
         return True
 
     @Slot(str, str)
-    def setPipSource(self, mode: str, url: str = "") -> None:  # noqa: N802
+    def setPipSource(self, mode: str, url: str = "") -> None:
         m = str(mode or "off").strip()
         u = str(url or "").strip()
         if m == "off" or m not in MODES:
@@ -334,14 +335,14 @@ class VideoController(QObject):
         if self._pip_thread is None or not self._pip_thread.is_alive():
             self._pip_thread = threading.Thread(target=self._pip_worker._loop, name="gh-video-pip", daemon=True)
             self._pip_thread.start()
-        detail, spec, lbl = self._build_worker_spec(m, u)
+        detail, spec, _lbl = self._build_worker_spec(m, u)
         self._pip_worker.detail = detail
         self._pip_worker.start(spec)
         self._pip_label = f"PiP · {redact_url(detail) if detail else m}"
         self.pipStatusChanged.emit()
 
     @Slot()
-    def swapStreams(self) -> None:  # noqa: N802
+    def swapStreams(self) -> None:
         """Swap primary and PiP video sources in one tap."""
         if self._pip_mode == "off":
             return
@@ -354,27 +355,27 @@ class VideoController(QObject):
         self.setPipSource(old_pri_mode, old_pri_url)
 
     @Slot(str, result=str)
-    def customUrl(self, mode: str) -> str:  # noqa: N802
+    def customUrl(self, mode: str) -> str:
         return self._config.get_custom_url(mode)
 
     @Slot(str, result=str)
-    def defaultUrl(self, mode: str) -> str:  # noqa: N802
+    def defaultUrl(self, mode: str) -> str:
         return self._config.default_url(mode)
 
     @Slot(result=QQuickImageProvider)
-    def provider(self) -> QQuickImageProvider:  # noqa: N802
+    def provider(self) -> QQuickImageProvider:
         return self._provider
 
     # ---- QML slots --------------------------------------------------------
 
     @Slot(str)
-    def setMode(self, mode: str) -> None:  # noqa: N802
+    def setMode(self, mode: str) -> None:
         if mode not in MODES:
             return
         self._apply_mode(mode)
 
     @Slot(str, str, result=bool)
-    def setCustomUrl(self, mode: str, url: str) -> bool:  # noqa: N802
+    def setCustomUrl(self, mode: str, url: str) -> bool:
         if mode not in MODES:
             return False
         url = url.strip()
@@ -412,11 +413,11 @@ class VideoController(QObject):
         return True
 
     @Slot()
-    def forceReconnect(self) -> None:  # noqa: N802
+    def forceReconnect(self) -> None:
         self._restart()
 
     @Slot()
-    def scanCaptureDevices(self) -> None:  # noqa: N802
+    def scanCaptureDevices(self) -> None:
         if self._scanning:
             return
         self._scanning = True

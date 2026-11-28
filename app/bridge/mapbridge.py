@@ -25,7 +25,7 @@ import os
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QByteArray, Property, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QByteArray, QObject, QUrl, Signal, Slot
 
 from app.map import tiles
 from app.map.osm import OsmTileFetcher, write_atomic
@@ -104,7 +104,7 @@ class MapController(QObject):
 
     @Slot(str, str, str, str, str, str, result=bool)
     def setOverlayImage(self, path: str, swLat: str, swLon: str, neLat: str, neLon: str,
-                        label: str) -> bool:  # noqa: N802
+                        label: str) -> bool:
         """Set the custom offline map image + geographic bounds (web
         MapUploadPanel SAVE). Empty `path` clears the overlay."""
         from pathlib import Path
@@ -136,7 +136,7 @@ class MapController(QObject):
         return True
 
     @Slot(str)
-    def setOverlayImageUrl(self, url: str) -> None:  # noqa: N802
+    def setOverlayImageUrl(self, url: str) -> None:
         """Called by QML after copying a picked image into the app's data
         location; stores the path for setOverlayImage."""
         self._pending_overlay_url = url
@@ -152,15 +152,15 @@ class MapController(QObject):
         s.sync()
 
     @Property("QVariantMap", notify=overlayChanged)
-    def overlay(self) -> dict:  # noqa: N802
+    def overlay(self) -> dict:
         return self.overlayInfo()
 
     @Property(bool, notify=overlayChanged)
-    def overlayActive(self) -> bool:  # noqa: N802
+    def overlayActive(self) -> bool:
         return self.hasOverlay()
 
     @Slot(result="QVariantMap")
-    def overlayInfo(self) -> dict:  # noqa: N802
+    def overlayInfo(self) -> dict:
         if not self._overlay_path or not self._overlay_bounds:
             return {}
         return {
@@ -173,17 +173,17 @@ class MapController(QObject):
         }
 
     @Slot(result=bool)
-    def hasOverlay(self) -> bool:  # noqa: N802
+    def hasOverlay(self) -> bool:
         return bool(self._overlay_path and self._overlay_bounds)
 
     # ---- OSM status ---------------------------------------------------------
 
     @Slot()
-    def retryOnline(self) -> None:  # noqa: N802
+    def retryOnline(self) -> None:
         self._osm.clear_negative()
 
     @Property(bool, notify=onlineChanged)
-    def online(self) -> bool:  # noqa: N802
+    def online(self) -> bool:
         return self._osm.online
 
     # ---- tile resolution -----------------------------------------------------
@@ -223,21 +223,21 @@ class MapController(QObject):
     # ---- QML API (legacy offline-only surface, kept for compatibility) ----
 
     @Property(str, notify=sourceChanged)
-    def source(self) -> str:  # noqa: N802
+    def source(self) -> str:
         if self._overlay_path:
             return f"image-overlay:{self._overlay_label}"
         return self._source.name if self._source else "osm-online"
 
     @Property(bool, notify=sourceChanged)
-    def offlineActive(self) -> bool:  # noqa: N802
+    def offlineActive(self) -> bool:
         return self._source is not None
 
     @Property(str, notify=sourceChanged)
-    def sourceError(self) -> str:  # noqa: N802
+    def sourceError(self) -> str:
         return self._source_error
 
     @Property("QVariantMap", notify=sourceChanged)
-    def offlineInfo(self) -> dict:  # noqa: N802
+    def offlineInfo(self) -> dict:
         if self._source is None:
             return {}
         info: dict = {
@@ -279,12 +279,12 @@ class MapController(QObject):
             if callable(close_fn):
                 try:
                     close_fn()
-                except Exception:  # noqa: BLE001
-                    pass
+                except OSError as exc:  # tile file close errors are non-fatal
+                    print(f"[map] tile source close error (ignored): {exc}")
             self._source = None
 
     @Slot(str, result=bool)
-    def setTileSource(self, path_or_url: str) -> bool:  # noqa: N802
+    def setTileSource(self, path_or_url: str) -> bool:
         """Load or clear an offline tile archive (.pmtiles/.mbtiles/.sqlite) or
         XYZ directory at runtime and persist the choice via QSettings."""
         from app.bridge.settings import app_settings
@@ -327,12 +327,12 @@ class MapController(QObject):
         return True
 
     @Property(bool, notify=availableChanged)
-    def available(self) -> bool:  # noqa: N802
+    def available(self) -> bool:
         """True when any basemap can render (offline tiles OR online OSM)."""
         return True   # a basemap (offline, cached OSM or the grid) is always drawable
 
     @Property(str, notify=onlineChanged)
-    def statusText(self) -> str:  # noqa: N802
+    def statusText(self) -> str:
         if self._overlay_path:
             return f"image overlay: {self._overlay_label}"
         if self._source:
@@ -359,7 +359,7 @@ class MapController(QObject):
         self._osm.prefetch(keys)
 
     @Slot(int, int, int, int, int, bool)
-    def prefetchLow(self, z: int, x0: int, x1: int, y0: int, y1: int, replace: bool) -> None:  # noqa: N802
+    def prefetchLow(self, z: int, x0: int, x1: int, y0: int, y1: int, replace: bool) -> None:
         """Like prefetch(), but only uses idle download workers (neighbour zooms)."""
         if self._source is not None or z > _OSM_MAX_ZOOM or z < 0:
             return
@@ -420,7 +420,7 @@ class MapController(QObject):
             self._offline_inflight.discard(key)
 
     @Slot(int, int, int, bool, result=str)
-    def tileUrl(self, z: int, x: int, y: int, fetch: bool) -> str:  # noqa: N802
+    def tileUrl(self, z: int, x: int, y: int, fetch: bool) -> str:
         """file:// URL of the tile if it is on disk, else "" (and, with
         `fetch`, start getting it; tileReady fires when it lands)."""
         if z < 0 or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
@@ -453,7 +453,7 @@ class MapController(QObject):
         return ""
 
     @Slot(int, int, int, result=bool)
-    def hasTile(self, z: int, x: int, y: int) -> bool:  # noqa: N802
+    def hasTile(self, z: int, x: int, y: int) -> bool:
         return self.tileUrl(z, x, y, False) != ""
 
     def peek_tile(self, z: int, x: int, y: int) -> bytes | None:
@@ -465,26 +465,26 @@ class MapController(QObject):
         return self._osm.peek(z, x, y)
 
     @Slot(int, int, int)
-    def requestTile(self, z: int, x: int, y: int) -> None:  # noqa: N802
+    def requestTile(self, z: int, x: int, y: int) -> None:
         """Warm the cache for a tile (called by the provider before getTile)."""
         self.tile_for(z, x, y)
 
     @Slot(int, int, int, result=QByteArray)
-    def getTile(self, z: int, x: int, y: int) -> QByteArray:  # noqa: N802
+    def getTile(self, z: int, x: int, y: int) -> QByteArray:
         return QByteArray(self.tile_for(z, x, y) or b"")
 
     @Slot(result=int)
-    def minZoom(self) -> int:  # noqa: N802
+    def minZoom(self) -> int:
         # Online OSM covers z0..19, so the operative minimum is 2 regardless
         # of the offline set's range (offline tiles simply fall back to OSM).
         return 2
 
     @Slot(result=int)
-    def maxZoom(self) -> int:  # noqa: N802
+    def maxZoom(self) -> int:
         return max(int(getattr(self._source, "max_zoom", 6) or 6), _OSM_MAX_ZOOM)
 
     @Property(bool, notify=onlineChanged)
-    def fallbackGrid(self) -> bool:  # noqa: N802
+    def fallbackGrid(self) -> bool:
         """True when no basemap is available right now (no offline tiles and
         OSM unreachable). It only controls whether the grid is drawn UNDER the
         tile layer — QML keeps requesting tiles regardless, so cached tiles still

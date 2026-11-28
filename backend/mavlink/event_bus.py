@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+
 class EventBus:
     def __init__(self, ws_manager):
         self.ws_manager = ws_manager
@@ -16,11 +17,11 @@ class EventBus:
         for cb in tuple(self.subscribers):
             try:
                 cb(event)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 — isolate subscriber failures
                 print("EventBus subscriber error:", e)
         try:
             await self.ws_manager.broadcast(json.dumps(event))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 — websocket broadcast must not crash bus
             print("EventBus error:", e)
 
     def publish_sync(self, event: dict):

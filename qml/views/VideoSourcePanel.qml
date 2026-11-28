@@ -24,7 +24,7 @@ Rectangle {
 
     property string feedbackMsg: ""
     property bool feedbackOk: true
-    property string tab: Radios.current !== "" ? "radio" : "manual"
+    property string tab: typeof Radios !== "undefined" && Radios !== null && Radios.current !== "" ? "radio" : "manual"
     Timer { id: fbTimer; interval: 3500; onTriggered: root.feedbackMsg = "" }
     function showFeedback(msg, ok) { feedbackMsg = msg; feedbackOk = ok; fbTimer.restart() }
 

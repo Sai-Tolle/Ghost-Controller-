@@ -78,7 +78,7 @@ def palette_gradient(name: str, steps: int = 16) -> list[str]:
     if lut is None:
         return []
     idx = np.linspace(0, 255, max(2, steps)).round().astype(int)
-    return ["#%02X%02X%02X" % (int(lut[k, 2]), int(lut[k, 1]), int(lut[k, 0])) for k in idx]
+    return [f"#{int(lut[k, 2]):02X}{int(lut[k, 1]):02X}{int(lut[k, 0]):02X}" for k in idx]
 
 
 def intensity(frame_bgr: np.ndarray) -> np.ndarray:

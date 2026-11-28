@@ -10,8 +10,18 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QModelIndex, QObject,
-                            Property, QTimer, QUrl, Qt, Signal, Slot)
+from PySide6.QtCore import (
+    Property,
+    QAbstractListModel,
+    QByteArray,
+    QModelIndex,
+    QObject,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
 
 
 def _backend_params():
@@ -49,7 +59,7 @@ class ParamListModel(QAbstractListModel):
     CompRole = Qt.UserRole + 9
     CompLabelRole = Qt.UserRole + 10
 
-    def __init__(self, ctl: "ParamController") -> None:
+    def __init__(self, ctl: ParamController) -> None:
         super().__init__()
         self._ctl = ctl
         self._rows: list[str] = []
@@ -63,7 +73,9 @@ class ParamListModel(QAbstractListModel):
             self.CompRole: QByteArray(b"comp"), self.CompLabelRole: QByteArray(b"compLabel"),
         }
 
-    def rowCount(self, parent=QModelIndex()):
+    def rowCount(self, parent=None):
+        if parent is None:
+            parent = QModelIndex()
         return 0 if parent.isValid() else len(self._rows)
 
     def data(self, index, role=Qt.DisplayRole):
@@ -334,7 +346,7 @@ class ParamController(QObject):
         self.viewChanged.emit()
 
     @Slot(int)
-    def setComponent(self, comp_id: int) -> None:  # noqa: N802
+    def setComponent(self, comp_id: int) -> None:
         cid = int(comp_id)
         self._component = -1 if cid == self._component else cid
         self._group = ""
@@ -364,7 +376,7 @@ class ParamController(QObject):
         self._poll()
 
     @Slot()
-    def retryMissing(self) -> None:  # noqa: N802
+    def retryMissing(self) -> None:
         if self._mgr is None or self._writing:
             return
         self._mgr.request_missing()
@@ -418,7 +430,7 @@ class ParamController(QObject):
             value = self._parse(key, text)
         except (TypeError, ValueError) as exc:
             msg = str(exc)
-            if msg.startswith("could not convert") or msg.startswith("invalid literal"):
+            if msg.startswith(("could not convert", "invalid literal")):
                 msg = "Not a number"
             return {"ok": False, "error": msg}
         if self._P.values_equal(value, p["value"], p["type"]):

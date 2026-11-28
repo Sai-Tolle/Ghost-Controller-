@@ -1,7 +1,7 @@
-from mavlink.battery_policy import battery_policy
-from enum import Enum
-from typing import Tuple
 import time
+from enum import Enum
+
+from mavlink.battery_policy import battery_policy
 
 
 class CommandType(str, Enum):
@@ -38,7 +38,7 @@ class CommandContext:
 # RULES
 
 
-def can_arm(ctx: CommandContext, preflight) -> Tuple[bool, str]:
+def can_arm(ctx: CommandContext, preflight) -> tuple[bool, str]:
     result = preflight.run_preflight()
 
     if not result["can_arm"]:

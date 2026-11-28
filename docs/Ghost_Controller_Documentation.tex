@@ -1,0 +1,215 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.9in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+\definecolor{BrandBlue}{HTML}{0F4C81}
+\definecolor{AccentCyan}{HTML}{0077B6}
+\definecolor{SlateGray}{HTML}{475569}
+\definecolor{LightBg}{HTML}{F8FAFC}
+\definecolor{BorderGray}{HTML}{CBD5E1}
+\definecolor{WarnAmber}{HTML}{B45309}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=BrandBlue,
+    urlcolor=AccentCyan,
+    citecolor=BrandBlue,
+    pdftitle={Ghost Controller Desktop — Architecture, User, Developer \& Security Guide},
+    pdfauthor={Ghost Controller Engineering}
+}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    backgroundcolor=\color{LightBg},
+    frame=single,
+    rulecolor=\color{BorderGray},
+    breaklines=true,
+    columns=fullflexible,
+    keepspaces=true
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{SlateGray}Ghost Controller Desktop}
+\fancyhead[R]{\small\color{SlateGray}Release \& Technical Documentation}
+\fancyfoot[C]{\small\color{SlateGray}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\title{
+    \vspace{-1.2cm}
+    {\color{BrandBlue}\rule{\linewidth}{1.5pt}}\\[0.5cm]
+    {\Huge\bfseries\color{BrandBlue} Ghost Controller Desktop}\\[0.25cm]
+    {\Large\color{SlateGray} Architecture, Operations, Developer \& Security Documentation}\\[0.35cm]
+    {\color{BrandBlue}\rule{\linewidth}{0.8pt}}
+}
+\author{Ghost Controller Engineering}
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+\noindent
+\textbf{Ghost Controller Desktop} is a native Linux Ground Control Station (GCS) built with Python~3.10, PySide6 (Qt~6 Quick / QML), and a vendored asynchronous MAVLink~2 backend. It is engineered for both GPS-assisted and GPS-denied (optical flow + rangefinder + local NED) multirotor operations, featuring real-time HUD telemetry, multi-camera and thermal/IR video pipelines with Picture-in-Picture (PiP), offline/online slippy-map rendering, inline mission planning, and full parameter management. This document serves as the authoritative publication reference covering system architecture, QML/Python component registries, operator workflows, build/test/packaging pipelines, and security posture.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ==============================================================================
+\section{System Architecture}
+% ==============================================================================
+
+Ghost Controller separates flight-critical protocol handling from the graphical shell using an in-process bridged architecture:
+
+\begin{enumerate}
+    \item \textbf{Vendored MAVLink Backend (\texttt{backend/mavlink/}):} Manages MAVLink~2 transport (UDP, TCP, Serial/USB, Raspberry Pi UART), heartbeat liveness, preflight checks, command execution with cooldown/guard policies, dynamic mode discovery (\texttt{AVAILABLE\_MODES}), multi-component parameter synchronization, and mission/geofence transfers.
+    \item \textbf{Application Runtime (\texttt{app/backend/runtime.py}):} Hosts dedicated daemon threads for connection retry, MAVLink packet ingress, telemetry dispatch, health monitoring, and an \texttt{asyncio} loop for preflight and GCS heartbeats.
+    \item \textbf{Qt Bridge Controllers (\texttt{app/bridge/}):} Fourteen \texttt{QObject} controllers exposed as QML root context properties. They coalesce high-rate telemetry to 10\,Hz for smooth UI bindings and persist operator preferences via \texttt{QSettings}.
+    \item \textbf{QML Presentation Layer (\texttt{qml/}):} Hardware-accelerated Qt Quick views styled via a centralized design-token singleton (\texttt{Token.qml}), including \texttt{FlightView}, \texttt{MapScreen} (with inline \texttt{PlannerOverlay}), \texttt{ParamsWindow}, and edge touchscreen controls.
+\end{enumerate}
+
+\begin{lstlisting}[caption={High-Level Data \& Control Flow}]
+[PX4 / ArduPilot Vehicle]
+       |  MAVLink 2 (UDP 0.0.0.0:14550 / TCP / Serial)
+       v
+[backend/mavlink/connection.py] ---> [reader_thread]
+       |                                  |
+       +---> PARAM_VALUE -----------------+---> [ParameterManager]
+       +---> CAMERA_* --------------------+---> [CameraRegistry]
+       +---> AVAILABLE_MODES -------------+---> [ModeRegistry]
+       +---> Telemetry / State / Mission -> [telemetry_worker -> EventBus]
+                                                  |
+                                                  v
+                                    [app/bridge/* QObject Controllers]
+                                                  |  Qt Signals / Properties
+                                                  v
+                                    [QML Views: FlightView / MapScreen / Params]
+\end{lstlisting}
+
+% ==============================================================================
+\section{Component Registry (QML Context Properties)}
+% ==============================================================================
+
+All Python controllers are instantiated in \texttt{app/application.py} and registered on the \texttt{QQmlApplicationEngine} root context:
+
+\begin{longtable}{>{\ttfamily}p{2.6cm} >{\ttfamily}p{4.3cm} p{7.3cm}}
+\toprule
+\normalfont\textbf{Context Name} & \normalfont\textbf{Python Class / Source} & \textbf{Primary Responsibility} \\
+\midrule
+\endhead
+Token & qml/theme/Token.qml & Design tokens (colors, spacing, typography, HUD ink, dark/light theme). \\
+Theme & ThemeController & Live theme switching (\texttt{dark}/\texttt{light}/\texttt{system}) and HUD ink shadow calculation. \\
+AppInfo & AppInfo & Application metadata, version string, and platform flags. \\
+Telemetry & TelemetryController & Vehicle pose, altitude, speed, GPS/FlowRange/local NED state, and flight tracks. \\
+Vehicle & VehicleController & Arm/disarm, takeoff, land, RTL, Guided Fly-Here/Nudge/Hold/Traceback, mode changes. \\
+Battery & BatteryController & Battery chemistry presets, cell detection, voltage/percentage policy, vehicle param sync. \\
+MapBridge & MapBridge & Offline tile archives (\texttt{.pmtiles}, \texttt{.mbtiles}, XYZ), OSM cache, georeferenced overlays. \\
+Mission & MissionController & Waypoint/geofence editing, survey grid generation, JSON import/export, MAVLink upload/download. \\
+Video & VideoController & Primary \& PiP video decoding (RTSP/UDP/HTTP/V4L2/test), thermal LUTs, recording/snapshots. \\
+DataLake & DataLakeController & 10\,Hz coalesced named-variable store (\texttt{vehicle/*}) for decoupled HUD bindings. \\
+Link & LinkController & MAVLink link configuration (AUTO, UDP, TCP, Serial), connect/disconnect, link status. \\
+Radios & RadioSystemsController & Discovery and selection of radio/video link profiles. \\
+Params & ParamsController & Multi-component parameter table model, staging, validation, and \texttt{.params} export. \\
+Camera & CameraController & MAVLink camera discovery, capture/recording commands, and stream URI advertisement. \\
+Touch & TouchController & Edge touchscreen mode toggle, on-screen touch keyboard state, and gesture helpers. \\
+\bottomrule
+\end{longtable}
+
+% ==============================================================================
+\section{Operator \& User Guide}
+% ==============================================================================
+
+\subsection{View Navigation: Flight View, Map Viewer, and Mission Planner}
+\begin{itemize}
+    \item \textbf{Flight View (\texttt{FlightView.qml}):} Default HUD displaying primary video feed, artificial horizon (pitch ladder, roll arc, heading tape), telemetry readouts, FlowRange / rangefinder indicator, and quick action buttons.
+    \item \textbf{Map Viewer (\texttt{MapScreen.qml} + \texttt{MapView.qml}):} Accessible from the top bar. Displays vehicle position, flight trail, offline/online basemap, and Guided-mode target markers. In GPS-denied environments, automatically switches to the local NED radar plotter (\texttt{LocalPositionCanvas.qml}) when no GPS fix or offline map is active.
+    \item \textbf{Inline Mission Planner (\texttt{PlannerOverlay.qml}):} Opened directly inside \texttt{MapScreen} via the \textbf{Mission Planner} pill button, preserving the exact \texttt{MapView} pan, zoom, and instance state. Supports Waypoint, Takeoff, Land, RTL, Orbit, Survey Grid, Geofence polygon editing, and JSON plan import/export. Clicking \textbf{Done} returns seamlessly to Map Viewer.
+\end{itemize}
+
+\subsection{Guided \& GPS-Denied (FlowRange) Operations}
+\begin{itemize}
+    \item \textbf{Guided Mode:} Tap \textbf{Fly Here} to arm the map tap target, click a destination on \texttt{MapView}, and confirm. A visible \texttt{gotoMarker} pin appears at the commanded coordinate and clears automatically upon leaving \texttt{GUIDED} mode.
+    \item \textbf{Guided No-GPS / FlowRange:} When optical flow and rangefinder (\texttt{DIST\_SENSOR}) are healthy without GPS, \texttt{Vehicle} exposes \textbf{Guided No-GPS Takeoff}, directional \textbf{Nudge} controls, \textbf{Hold}, and \textbf{Traceback} along the recorded local NED breadcrumb trail.
+    \item \textbf{Mission Safety Guard:} \texttt{backend/mavlink/mission\_safety.py} blocks global waypoint mission uploads when GPS lock is absent, preventing unsafe autonomous flights.
+\end{itemize}
+
+\subsection{Multi-Camera, Thermal/IR, and PiP Video}
+\begin{itemize}
+    \item \textbf{Camera Discovery:} Automatically discovers MAVLink-advertised cameras and local V4L2 devices alongside manual RTSP/UDP/HTTP stream URLs.
+    \item \textbf{Thermal / IR Vision:} Applies real-time color lookup tables (Ironbow, White-Hot, Black-Hot, Rainbow) with min/max temperature hotspot markers and a calibrated HUD scale bar.
+    \item \textbf{Dual-Stream PiP:} Supports simultaneous primary and Picture-in-Picture streams with one-tap stream swapping from the HUD or \texttt{VideoSourcePanel.qml}.
+\end{itemize}
+
+% ==============================================================================
+\section{Developer Guide: Build, Test, and Packaging}
+% ==============================================================================
+
+\subsection{Environment Setup}
+\begin{lstlisting}[language=bash]
+python3 -m venv .venv-desktop
+source .venv-desktop/bin/activate
+pip install -r requirements.txt
+python tools/gen_tokens.py
+\end{lstlisting}
+
+\subsection{Running the Test Suite}
+All 13 test suites run headless with \texttt{QT\_QPA\_PLATFORM=offscreen}:
+\begin{lstlisting}[language=bash]
+QT_QPA_PLATFORM=offscreen .venv-desktop/bin/python -c "
+import subprocess, sys
+tests = [
+    'tests/test_planner_merge_step8.py', 'tests/test_cameras_step7.py',
+    'tests/test_video.py', 'tests/test_radio_systems.py',
+    'tests/test_local_plot_step6.py', 'tests/test_guided_step5.py',
+    'tests/test_flowrange.py', 'tests/test_edge_touch.py',
+    'tests/test_map_step3.py', 'tests/test_modes.py',
+    'tests/test_params.py', 'tests/test_tiles.py', 'tests/smoke_test.py'
+]
+for t in tests:
+    subprocess.run([sys.executable, t], check=True)
+"
+\end{lstlisting}
+
+\subsection{Building the Linux AppImage}
+\begin{lstlisting}[language=bash]
+QT_QPA_PLATFORM=offscreen ./packaging/build-linux.sh --appimage
+cp -f dist/Ghost_Controller-x86_64.AppImage ~/Applications/
+chmod +x ~/Applications/Ghost_Controller-x86_64.AppImage
+\end{lstlisting}
+The build script regenerates design tokens, runs \texttt{tests/smoke\_test.py}, freezes the Python/PySide6 runtime via PyInstaller (\texttt{packaging/ghost-handler.spec}), and packages an \texttt{AppImage} using \texttt{linuxdeploy} inside a private \texttt{mktemp -d} workspace.
+
+% ==============================================================================
+\section{Security Audit \& Hardening Summary}
+% ==============================================================================
+
+A full codebase and security audit was performed across all 52 Python modules and 41 QML files:
+
+\begin{longtable}{p{3.4cm} p{4.2cm} p{6.6cm}}
+\toprule
+\textbf{Surface} & \textbf{Risk / Threat Model} & \textbf{Mitigation \& Verification} \\
+\midrule
+\endhead
+MAVLink Transport & Unauthenticated UDP listener (\texttt{udpin:0.0.0.0:14550}) & Required by MAVLink~2 for Wi-Fi/companion links; source-filtered by \texttt{is\_vehicle\_message()} to reject non-autopilot heartbeats. Operators on untrusted networks should bind to loopback or use firewall rules. \\
+Command Execution & Accidental arm/takeoff or rapid command spam & \texttt{CommandGuard} enforces preflight checks and cooldowns; \texttt{MissionSafety} blocks global mission upload without GPS. \\
+Mission Plan Import & Malicious JSON, huge files, \texttt{NaN}/\texttt{Infinity}, path/FIFO DoS & \texttt{\_read\_plan\_text()} rejects non-regular files and files $>4$\,MB; \texttt{\_finite()} rejects \texttt{bool}/\texttt{NaN}/\texttt{Inf}; counts capped at 2000 waypoints / 500 fence vertices. \\
+Offline Map Archives & Crafted PMTiles gzip bombs or integer overflows & \texttt{\_gunzip()} caps decompressed directories at 64\,MB; directory blobs capped at 16\,MB and 2,000,000 entries; tile reads capped at 8\,MB. \\
+Video / RTSP URLs & Credential leakage in UI, logs, or screenshots & \texttt{redact\_url()} strips embedded \texttt{user:pass@} passwords before display in HUD labels or error banners. \\
+Packaging & Predictable \texttt{/tmp} staging during AppImage build & \texttt{build-linux.sh} uses \texttt{mktemp -d} (0700) with \texttt{EXIT} trap cleanup and optional \texttt{LINUXDEPLOY\_SHA256} verification. \\
+Static Analysis & Blind exceptions, silent \texttt{except: pass}, QML teardown nulls & \texttt{ruff check app/ backend/} passes with zero errors; QML context reads guarded against \texttt{null}/\texttt{undefined} on shutdown. \\
+\bottomrule
+\end{longtable}
+
+\end{document}

@@ -12,7 +12,7 @@ airframes report badly (no current sensor, wrong capacity, fixed 100 %)."""
 from __future__ import annotations
 
 import threading
-from typing import Callable, Optional
+from collections.abc import Callable
 
 DEFAULT_WARN_PCT = 25
 DEFAULT_CRIT_PCT = 15
@@ -23,10 +23,10 @@ class BatteryPolicy:
         self._lock = threading.Lock()
         self.warn_pct: float = DEFAULT_WARN_PCT
         self.crit_pct: float = DEFAULT_CRIT_PCT
-        self._estimator: Optional[Callable[[float], Optional[float]]] = None
+        self._estimator: Callable[[float], float | None] | None = None
 
     def configure(self, warn_pct: float, crit_pct: float,
-                  estimator: Optional[Callable[[float], Optional[float]]] = None) -> None:
+                  estimator: Callable[[float], float | None] | None = None) -> None:
         with self._lock:
             self.warn_pct = float(warn_pct)
             self.crit_pct = float(crit_pct)
@@ -39,7 +39,7 @@ class BatteryPolicy:
     def uses_voltage(self) -> bool:
         return self._estimator is not None
 
-    def remaining(self, vehicle_remaining, voltage) -> Optional[float]:
+    def remaining(self, vehicle_remaining, voltage) -> float | None:
         """Percent remaining under the active policy (None = unknown)."""
         est = self._estimator
         if est is not None and voltage and voltage > 1.0:

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Optional
 
 MAV_CMD_REQUEST_MESSAGE = 512
 MAV_CMD_DO_SET_STANDARD_MODE = 262
@@ -218,10 +217,10 @@ class ModeRegistry:
         self._by_custom: dict[int, dict] = {}
         self._by_name: dict[str, dict] = {}
         self._number_modes = 0
-        self._monitor_seq: Optional[int] = None
+        self._monitor_seq: int | None = None
         self._last_rx = 0.0
         self._request_token = 0
-        self._last_published_modes: Optional[list[dict]] = None
+        self._last_published_modes: list[dict] | None = None
 
     def on_session(self, status: str) -> None:
         if status == "connected":
@@ -252,7 +251,7 @@ class ModeRegistry:
         raw_name = _text(getattr(msg, "mode_name", ""))
 
         std_meta = _STANDARD_MODE_META.get(std_mode)
-        static_id: Optional[str] = None
+        static_id: str | None = None
         if autopilot == "PX4":
             static_id = PX4_MODES_REVERSE.get(((custom >> 16) & 0xFF, (custom >> 24) & 0xFF))
         elif autopilot == "ArduPilot":
@@ -324,10 +323,7 @@ class ModeRegistry:
                 self.request_all_async()
             return True
 
-        if mtype == "CURRENT_MODE":
-            return True
-
-        return False
+        return mtype == "CURRENT_MODE"
 
     def has_modes(self) -> bool:
         with self._lock:
@@ -340,7 +336,7 @@ class ModeRegistry:
                 return entry["id"]
         return decode_mode(int(custom_mode), autopilot)
 
-    def resolve(self, mode_name_or_id: str) -> Optional[dict]:
+    def resolve(self, mode_name_or_id: str) -> dict | None:
         key = str(mode_name_or_id or "").strip()
         if not key:
             return None

@@ -1,6 +1,7 @@
-from pymavlink import mavutil
-import time
 import math
+import time
+
+from pymavlink import mavutil
 
 
 def safe_float(value):

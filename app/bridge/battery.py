@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import math
 import threading
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app.bridge.settings import app_settings
 
@@ -171,7 +171,7 @@ def vehicle_plan(p: BatteryProfile, autopilot: str, current: dict) -> list[dict]
         if cur is None:
             continue
         is_int = cur["type"] not in (9, 10)       # MAV_PARAM_TYPE_REAL32/64
-        tgt = int(round(target)) if is_int else float(target)
+        tgt = round(target) if is_int else float(target)
         change = (int(cur["value"]) != tgt) if is_int else abs(float(cur["value"]) - tgt) > 1e-4
         fmt = (lambda v: str(int(v))) if is_int else (lambda v: f"{float(v):.3g}" if abs(float(v)) < 10 else f"{float(v):.6g}")
         rows.append({"name": name, "current": fmt(cur["value"]), "target": fmt(tgt), "value": tgt,
@@ -215,23 +215,23 @@ class BatteryController(QObject):
 
     # ---- QML API ---------------------------------------------------------------
     @Property("QVariantMap", notify=profileChanged)
-    def profile(self) -> dict:  # noqa: N802
+    def profile(self) -> dict:
         return asdict(self._profile)
 
     @Property("QVariantList", constant=True)
-    def presets(self) -> list:  # noqa: N802
+    def presets(self) -> list:
         return [{"id": k, **v} for k, v in PRESETS.items()]
 
     @Property(float, notify=profileChanged)
-    def warnPct(self) -> float:  # noqa: N802
+    def warnPct(self) -> float:
         return float(self._profile.warn_pct)
 
     @Property(float, notify=profileChanged)
-    def critPct(self) -> float:  # noqa: N802
+    def critPct(self) -> float:
         return float(self._profile.crit_pct)
 
     @Slot("QVariantMap", result="QVariantMap")
-    def apply(self, raw: dict) -> dict:  # noqa: A003
+    def apply(self, raw: dict) -> dict:
         prof, err = validate(dict(raw), self._profile)
         if prof is None:
             return {"ok": False, "error": err}
@@ -243,11 +243,11 @@ class BatteryController(QObject):
         return {"ok": True, "error": ""}
 
     @Slot(result="QVariantMap")
-    def resetDefaults(self) -> dict:  # noqa: N802
+    def resetDefaults(self) -> dict:
         return self.apply(dict(DEFAULTS))
 
     @Slot(float, float, result=int)
-    def detectCells(self, pack_v: float, full_v: float) -> int:  # noqa: N802
+    def detectCells(self, pack_v: float, full_v: float) -> int:
         """Cell count from a FULLY CHARGED pack voltage (ambiguous otherwise)."""
         if pack_v < 3.0 or full_v <= 0:
             return 0
@@ -268,15 +268,15 @@ class BatteryController(QObject):
             self.vehicleSyncChanged.emit()
 
     @Property("QVariantMap", notify=vehicleSyncChanged)
-    def vehicleSync(self) -> dict:  # noqa: N802
+    def vehicleSync(self) -> dict:
         return dict(self._sync)
 
     @Property(bool, constant=True)
-    def canSyncVehicle(self) -> bool:  # noqa: N802
+    def canSyncVehicle(self) -> bool:
         return self._runtime is not None and hasattr(self._runtime, "params")
 
     @Slot()
-    def prepareVehicleSync(self) -> None:  # noqa: N802
+    def prepareVehicleSync(self) -> None:
         """Read the vehicle's battery params and build a preview (nothing is written)."""
         rt = self._runtime
         if rt is None or not hasattr(rt, "params"):
@@ -308,7 +308,7 @@ class BatteryController(QObject):
         threading.Thread(target=run, daemon=True, name="battery-sync-read").start()
 
     @Slot()
-    def confirmVehicleSync(self) -> None:  # noqa: N802
+    def confirmVehicleSync(self) -> None:
         rt = self._runtime
         if self._sync.get("state") != "preview" or rt is None:
             return
@@ -335,7 +335,7 @@ class BatteryController(QObject):
         threading.Thread(target=run, daemon=True, name="battery-sync-write").start()
 
     @Slot()
-    def cancelVehicleSync(self) -> None:  # noqa: N802
+    def cancelVehicleSync(self) -> None:
         if self._sync.get("state") in ("reading", "writing"):
             return
         self._set_sync(state="idle", message="", rows=[])

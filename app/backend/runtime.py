@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Queue
 
 # Vendored proven backend, shipped inside this repository.
 VENDORED_BACKEND = Path(__file__).resolve().parents[2] / "backend"
@@ -45,7 +45,7 @@ VENDORED_BACKEND = Path(__file__).resolve().parents[2] / "backend"
 class _NullWebSocketManager:
     """Duck-types ws.manager.WebSocketManager for the EventBus."""
 
-    active_connections: list = []
+    active_connections: tuple = ()
 
     def connect(self, websocket):  # pragma: no cover - parity only
         raise NotImplementedError("desktop runtime has no web sockets")
@@ -114,8 +114,8 @@ class BackendRuntime:
         from mavlink.health_worker import HealthWorker
         from mavlink.logger import StatusTextLogger
         from mavlink.mission_download import MissionDownloader
-        from mavlink.mission_upload import MissionUploader
         from mavlink.mission_safety import MissionSafety
+        from mavlink.mission_upload import MissionUploader
         from mavlink.mode_manager import ModeRegistry
         from mavlink.preflight import PreflightSystem
         from mavlink.shared_state import SharedState
@@ -207,7 +207,7 @@ class BackendRuntime:
                 # Blocking by design: retries forever until a vehicle
                 # heartbeat arrives (identical to backend behavior).
                 self.mav_conn.connect()
-            except Exception as exc:  # pragma: no cover — env specific
+            except Exception as exc:  # noqa: BLE001 — pragma: no cover — env specific
                 print(f"[backend] connection thread ended: {exc}")
 
         def reader_thread() -> None:
@@ -232,7 +232,7 @@ class BackendRuntime:
                                 self.msg_queue.put(msg)
                     else:
                         time.sleep(0.01)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — keep reader loop alive on link/decode errors
                     if not self._stop.is_set():
                         print(f"[backend] reader error: {exc}")
                     time.sleep(0.2)
@@ -296,8 +296,8 @@ class BackendRuntime:
             # (it used to keep retrying — and could reopen the port — after stop).
             self.mav_conn.set_enabled(False)
             self.mav_conn._close_candidate()
-        except Exception:  # noqa: BLE001
-            pass
+        except OSError as exc:  # connection teardown may raise I/O errors — safe to ignore
+            print(f"[backend] stop: close error (ignored): {exc}")
         loop = self._loop
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(loop.stop)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 _FRAME_DEFAULTS: dict = {
     "connected": False,
@@ -150,29 +150,29 @@ class TelemetryController(QObject):
     # ---- QML API ---------------------------------------------------------
 
     @Property("QVariantMap", notify=telemetryChanged)
-    def telemetry(self) -> dict:  # noqa: N802
+    def telemetry(self) -> dict:
         return self._frame
 
     @Property(str, notify=sourceChanged)
-    def source(self) -> str:  # noqa: N802
+    def source(self) -> str:
         return self._source_name
 
     @Property("QVariantList", notify=alertsChanged)
-    def alerts(self) -> list:  # noqa: N802
+    def alerts(self) -> list:
         return self._alerts
 
     @Property("QVariantList", notify=positionTrackChanged)
-    def positionTrack(self) -> list:  # noqa: N802
+    def positionTrack(self) -> list:
         """Flown track as [[lat, lon], ...], capped for the map canvas."""
         return self._track
 
     @Property("QVariantList", notify=localTrackChanged)
-    def localTrack(self) -> list:  # noqa: N802
+    def localTrack(self) -> list:
         """Local NED track as [[north_m, east_m, alt_m], ...], capped at 600 points."""
         return self._local_track
 
     @Slot()
-    def clearLocalTrack(self) -> None:  # noqa: N802
+    def clearLocalTrack(self) -> None:
         if self._local_track:
             self._local_track = []
             self.localTrackChanged.emit()
@@ -218,7 +218,7 @@ class TelemetryController(QObject):
     # was never sent to the vehicle.)
 
     @Slot(str, str, result=int)
-    def pushBackendAlert(self, level: str, message: str) -> int:  # noqa: N802
+    def pushBackendAlert(self, level: str, message: str) -> int:
         """Surface a proven-backend alert event (state/health worker) in the
         HUD alert stream. Returns the alert's id so callers can retire it
         early; otherwise it self-expires after `ttl_s`."""
@@ -235,12 +235,12 @@ class TelemetryController(QObject):
         self._sync_backend_alerts()
         return alert_id
 
-    def retireBackendAlert(self, alert_id: int) -> None:  # noqa: N802
+    def retireBackendAlert(self, alert_id: int) -> None:
         self._backend_alerts = [a for a in self._backend_alerts if a["id"] != alert_id]
         self._sync_backend_alerts()
 
     @Slot("QVariant")
-    def retireAlert(self, alert_id) -> None:  # noqa: N802
+    def retireAlert(self, alert_id) -> None:
         """HUD banner click-to-dismiss. Numeric ids are one-shot backend
         alerts (removed); string ids are re-derived conditions (muted for a
         TTL so the 10 Hz re-derivation does not instantly re-show them)."""
@@ -310,24 +310,24 @@ class TelemetryController(QObject):
         self._publish_lake()
         self.telemetryChanged.emit()
 
-    _LAKE_MAP = {
-        "vehicle/speed": "speed",
-        "vehicle/altitude": "altitude",
-        "vehicle/climb": "climb",
-        "vehicle/heading": "heading",
-        "vehicle/battery_pct": "battery_pct",
-        "vehicle/battery_v": "battery_v",
-        "vehicle/sats": "sats",
-        "vehicle/rssi": "rssi",
-        "vehicle/gps_fix": "gps_fix",
-    }
+    _LAKE_MAP: tuple[tuple[str, str], ...] = (
+        ("vehicle/speed", "speed"),
+        ("vehicle/altitude", "altitude"),
+        ("vehicle/climb", "climb"),
+        ("vehicle/heading", "heading"),
+        ("vehicle/battery_pct", "battery_pct"),
+        ("vehicle/battery_v", "battery_v"),
+        ("vehicle/sats", "sats"),
+        ("vehicle/rssi", "rssi"),
+        ("vehicle/gps_fix", "gps_fix"),
+    )
 
     def _publish_lake(self) -> None:
         """Mirror the frame into the DataLake at the telemetry cadence.
         Dict writes are cheap; DataLake coalesces QML notification."""
         if self._lake is None:
             return
-        for var_id, key in self._LAKE_MAP.items():
+        for var_id, key in self._LAKE_MAP:
             self._lake.set(var_id, self._frame.get(key))
         self._lake.set("vehicle/connected", self._frame.get("connected", False))
         self._lake.set("vehicle/armed", self._frame.get("armed", False))

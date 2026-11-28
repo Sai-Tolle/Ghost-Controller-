@@ -23,7 +23,7 @@ import math
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app.bridge.settings import app_settings
 
@@ -46,7 +46,7 @@ def _finite(value, lo: float, hi: float) -> float:
     """float(value) if it is a finite number inside [lo, hi]; else ValueError.
     json.loads accepts NaN/Infinity/1e999, and bool is an int subclass."""
     if isinstance(value, bool):
-        raise ValueError("not a number")
+        raise ValueError("not a number")  # noqa: TRY004 — callers catch ValueError
     v = float(value)
     if not math.isfinite(v) or not lo <= v <= hi:
         raise ValueError("out of range")
@@ -284,7 +284,6 @@ class MissionController(QObject):
                 result = event.get("result") or {}
                 if not result.get("error"):
                     # web parity: visualize the active orbit on both maps
-                    data = event.get("data") or {}
                     # (target stored by orbitAt() at send time; radius may be updated)
                     self.orbitTargetChanged.emit()
 
@@ -312,46 +311,46 @@ class MissionController(QObject):
     # ---- QML properties ------------------------------------------------------
 
     @Property("QVariantList", notify=waypointsChanged)
-    def waypoints(self) -> list:  # noqa: N802
+    def waypoints(self) -> list:
         return list(self._waypoints)
 
     @Property("QVariantList", notify=fenceChanged)
-    def fencePoints(self) -> list:  # noqa: N802
+    def fencePoints(self) -> list:
         return list(self._fence)
 
     @Property(int, notify=selectionChanged)
-    def selectedIndex(self) -> int:  # noqa: N802
+    def selectedIndex(self) -> int:
         return self._selected
 
     @Property("QVariantMap", notify=lastResultChanged)
-    def lastResult(self) -> dict:  # noqa: N802
+    def lastResult(self) -> dict:
         return self._last_result
 
     @Property("QVariantList", notify=orbitTargetChanged)
-    def orbitTarget(self) -> list:  # noqa: N802
+    def orbitTarget(self) -> list:
         """Active orbit visualization: [lat, lon, radius] or []."""
         return list(self._orbit_target) if self._orbit_target else []
 
     @Slot()
-    def clearResult(self) -> None:  # noqa: N802
+    def clearResult(self) -> None:
         """Dismiss the planner's result toast."""
         self._last_result = {"command": "", "result": None}
         self.lastResultChanged.emit()
 
     @Property("QVariantList", notify=homeChanged)
-    def home(self) -> list:  # noqa: N802
+    def home(self) -> list:
         return list(self._home)
 
     @Property(bool, notify=homeChanged)
-    def hasHome(self) -> bool:  # noqa: N802
+    def hasHome(self) -> bool:
         return self._home_set
 
     @Property(str, notify=homeChanged)
-    def homeSource(self) -> str:  # noqa: N802
+    def homeSource(self) -> str:
         return self._home_source
 
     @Property(bool, constant=True)
-    def commandable(self) -> bool:  # noqa: N802
+    def commandable(self) -> bool:
         return self._runtime is not None
 
     def set_home(self, lat: float, lon: float, source: str = "gps") -> None:
@@ -362,7 +361,7 @@ class MissionController(QObject):
             self.homeChanged.emit()
 
     @Slot(float, float)
-    def setManualHome(self, lat: float, lon: float) -> None:  # noqa: N802
+    def setManualHome(self, lat: float, lon: float) -> None:
         self.set_home(lat, lon, source="manual")
 
     def clear_gps_home(self) -> None:
@@ -375,14 +374,14 @@ class MissionController(QObject):
     # ---- plan editing (QML slots) ---------------------------------------------
 
     @Slot()
-    def beginPlan(self) -> None:  # noqa: N802
+    def beginPlan(self) -> None:
         """Planner entry point: seed the first waypoint at home if empty so
         'click map to add waypoints' always extends a visible plan."""
         if not self._waypoints and self._home_set:
             self.addWaypointAt(self._home[0] + 0.0008, self._home[1] + 0.0008)
 
     @Slot(float, float)
-    def addWaypointAt(self, lat: float, lon: float) -> int:  # noqa: N802
+    def addWaypointAt(self, lat: float, lon: float) -> int:
         wp = {
             "seq": len(self._waypoints),
             "command": "TAKEOFF" if not self._waypoints else "WAYPOINT",
@@ -398,7 +397,7 @@ class MissionController(QObject):
         return self._selected
 
     @Slot(int, float, float)
-    def moveWaypoint(self, seq: int, lat: float, lon: float) -> None:  # noqa: N802
+    def moveWaypoint(self, seq: int, lat: float, lon: float) -> None:
         if 0 <= seq < len(self._waypoints):
             self._waypoints[seq]["lat"] = round(float(lat), 7)
             self._waypoints[seq]["lon"] = round(float(lon), 7)
@@ -406,7 +405,7 @@ class MissionController(QObject):
             self.waypointsChanged.emit()
 
     @Slot(int, str)
-    def setWaypointCommand(self, seq: int, command: str) -> None:  # noqa: N802
+    def setWaypointCommand(self, seq: int, command: str) -> None:
         command = str(command).upper()
         if 0 <= seq < len(self._waypoints) and command in COMMANDS:
             self._waypoints[seq]["command"] = command
@@ -414,7 +413,7 @@ class MissionController(QObject):
             self.waypointsChanged.emit()
 
     @Slot(int, float)
-    def setWaypointAlt(self, seq: int, alt: float) -> None:  # noqa: N802
+    def setWaypointAlt(self, seq: int, alt: float) -> None:
         if 0 <= seq < len(self._waypoints):
             try:
                 alt = float(alt)
@@ -425,12 +424,12 @@ class MissionController(QObject):
             self.waypointsChanged.emit()
 
     @Slot(int)
-    def selectWaypoint(self, seq: int) -> None:  # noqa: N802
+    def selectWaypoint(self, seq: int) -> None:
         self._selected = int(seq)
         self.selectionChanged.emit()
 
     @Slot(int)
-    def deleteWaypoint(self, seq: int) -> None:  # noqa: N802
+    def deleteWaypoint(self, seq: int) -> None:
         if 0 <= seq < len(self._waypoints):
             del self._waypoints[seq]
             for i, wp in enumerate(self._waypoints):
@@ -441,7 +440,7 @@ class MissionController(QObject):
             self.selectionChanged.emit()
 
     @Slot()
-    def clearMission(self) -> None:  # noqa: N802
+    def clearMission(self) -> None:
         self._waypoints = []
         self._selected = -1
         self._save()
@@ -451,27 +450,27 @@ class MissionController(QObject):
     # ---- fence editing -----------------------------------------------------------
 
     @Slot(float, float)
-    def addFencePointAt(self, lat: float, lon: float) -> None:  # noqa: N802
+    def addFencePointAt(self, lat: float, lon: float) -> None:
         self._fence.append([round(float(lat), 7), round(float(lon), 7)])
         self._save()
         self.fenceChanged.emit()
 
     @Slot(int, float, float)
-    def moveFencePoint(self, index: int, lat: float, lon: float) -> None:  # noqa: N802
+    def moveFencePoint(self, index: int, lat: float, lon: float) -> None:
         if 0 <= index < len(self._fence):
             self._fence[index] = [round(float(lat), 7), round(float(lon), 7)]
             self._save()
             self.fenceChanged.emit()
 
     @Slot(int)
-    def deleteFencePoint(self, index: int) -> None:  # noqa: N802
+    def deleteFencePoint(self, index: int) -> None:
         if 0 <= index < len(self._fence):
             del self._fence[index]
             self._save()
             self.fenceChanged.emit()
 
     @Slot()
-    def clearFence(self) -> None:  # noqa: N802
+    def clearFence(self) -> None:
         self._fence = []
         self._save()
         self.fenceChanged.emit()
@@ -479,7 +478,7 @@ class MissionController(QObject):
     # ---- import / export (paths come from QML FileDialog `fileUrl`) -----------
 
     @Slot(str, result=bool)
-    def importFromFile(self, path: str) -> bool:  # noqa: N802
+    def importFromFile(self, path: str) -> bool:
         p = str(path)
         if p.startswith("file://"):
             from urllib.parse import unquote, urlsplit
@@ -518,11 +517,11 @@ class MissionController(QObject):
         return True
 
     @Slot(str, result=bool)
-    def exportMissionTo(self, path: str) -> bool:  # noqa: N802
+    def exportMissionTo(self, path: str) -> bool:
         return self._export(path, {"mission": self._waypoints})
 
     @Slot(str, result=bool)
-    def exportFenceTo(self, path: str) -> bool:  # noqa: N802
+    def exportFenceTo(self, path: str) -> bool:
         return self._export(path, {"fence": self._fence})
 
     def _export(self, path: str, payload: dict) -> bool:
@@ -552,7 +551,7 @@ class MissionController(QObject):
         return p
 
     @Slot(str, result=bool)
-    def exportToFile(self, path: str) -> bool:  # noqa: N802
+    def exportToFile(self, path: str) -> bool:
         p = str(path)
         if p.startswith("file://"):
             from urllib.parse import unquote, urlsplit
@@ -587,40 +586,40 @@ class MissionController(QObject):
         return True
 
     @Slot()
-    def upload(self) -> None:  # noqa: N802
+    def upload(self) -> None:
         self._submit("MISSION_UPLOAD", {"mission": self._waypoints})
 
     @Slot()
-    def download(self) -> None:  # noqa: N802
+    def download(self) -> None:
         self._submit("MISSION_DOWNLOAD")
 
     @Slot()
-    def clearOnVehicle(self) -> None:  # noqa: N802
+    def clearOnVehicle(self) -> None:
         self._submit("MISSION_CLEAR")
 
     @Slot()
-    def uploadFence(self) -> None:  # noqa: N802
+    def uploadFence(self) -> None:
         # backend/mavlink/fence_upload.py expects [{lat, lon}, ...]; the plan
         # stores [[lat, lon], ...] — convert at the submit boundary.
         payload = [{"lat": p[0], "lon": p[1]} for p in self._fence]
         self._submit("FENCE_UPLOAD", {"fence": payload})
 
     @Slot()
-    def downloadFence(self) -> None:  # noqa: N802
+    def downloadFence(self) -> None:
         self._submit("FENCE_DOWNLOAD")
 
     @Slot()
-    def clearFenceOnVehicle(self) -> None:  # noqa: N802
+    def clearFenceOnVehicle(self) -> None:
         self._submit("FENCE_CLEAR")
 
     @Slot()
-    def startMission(self) -> None:  # noqa: N802
+    def startMission(self) -> None:
         self._submit("MISSION_START")
 
     # ---- web-parity planning helpers ---------------------------------------
 
     @Slot(float, float, result=bool)
-    def orbitAt(self, lat: float, lon: float) -> bool:  # noqa: N802
+    def orbitAt(self, lat: float, lon: float) -> bool:
         """Send a LIVE ORBIT to (lat, lon) with the current radius/velocity
         from QML (web /command/orbit). Returns False (with a status result)
         when no backend is attached. The orbit ring is visualized on success.
@@ -641,16 +640,16 @@ class MissionController(QObject):
         return True
 
     @Slot(float)
-    def setOrbitRadius(self, radius: float) -> None:  # noqa: N802
+    def setOrbitRadius(self, radius: float) -> None:
         self._orbit_radius = max(1.0, float(radius))
 
     @Slot(float)
-    def setOrbitVelocity(self, velocity: float) -> None:  # noqa: N802
+    def setOrbitVelocity(self, velocity: float) -> None:
         self._orbit_velocity = float(velocity)
 
     @Slot(float, float, float, float, float, float, result="QVariantList")
     def previewSurvey(self, center_lat: float, center_lon: float, width: float,
-                      height: float, spacing: float, angle: float, alt: float) -> list:  # noqa: N802
+                      height: float, spacing: float, angle: float, alt: float) -> list:
         """Survey footprint corners (web getSurveyPolygon) — 4 [lat, lon]
         pairs for the dashed preview polygon."""
         import math
@@ -668,7 +667,7 @@ class MissionController(QObject):
 
     @Slot(float, float, float, float, float, float, float, result=int)
     def generateSurvey(self, center_lat: float, center_lon: float, width: float,
-                       height: float, spacing: float, angle: float, alt: float) -> int:  # noqa: N802
+                       height: float, spacing: float, angle: float, alt: float) -> int:
         """Append a boustrophedon survey grid at the clicked center (web
         generateSurveyGrid). Returns the number of waypoints generated."""
         wps = generate_survey_grid(center_lat, center_lon, width, height,
@@ -682,11 +681,11 @@ class MissionController(QObject):
         return len(wps)
 
     @Slot(float, float, result=bool)
-    def isInsideFence(self, lat: float, lon: float) -> bool:  # noqa: N802
+    def isInsideFence(self, lat: float, lon: float) -> bool:
         return point_inside_fence(lat, lon, self._fence)
 
     @Slot(result=bool)
-    def isHomeInsideFence(self) -> bool:  # noqa: N802
+    def isHomeInsideFence(self) -> bool:
         """Web parity: fence upload requires the CURRENT VEHICLE position
         (not the planned home) to be inside the polygon."""
         frame_ok = self._home and len(self._fence) >= 3
@@ -695,7 +694,7 @@ class MissionController(QObject):
         return point_inside_fence(self._home[0], self._home[1], self._fence)
 
     @Slot(result=bool)
-    def validateMission(self) -> bool:  # noqa: N802
+    def validateMission(self) -> bool:
         """Web parity pre-upload check: ≥1 waypoint, all inside the fence.
         Failures are surfaced via lastResult for the status bar."""
         if len(self._waypoints) < 1:
@@ -713,7 +712,7 @@ class MissionController(QObject):
         return True
 
     @Slot(str, result=bool)
-    def importQgcWaypoints(self, path: str) -> bool:  # noqa: N802
+    def importQgcWaypoints(self, path: str) -> bool:
         """Import a QGC WPL file (.waypoints/.txt) — web parity parse.
         MAV_CMD 22 → TAKEOFF, 21 → LAND, everything else WAYPOINT."""
         p = str(path)

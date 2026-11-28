@@ -53,14 +53,15 @@ Popup {
     }
     onAboutToShow: load()
 
-    readonly property color statusTone: Link.status === "connected" ? Token.color_status_ok
-                                      : Link.status === "disconnected" || Link.status === "unavailable" ? Token.color_text_muted
-                                      : Link.status === "retrying" ? Token.color_status_danger : Token.color_status_warn
-    readonly property string statusText: Link.status === "connected" ? "Connected"
-                                       : Link.status === "waiting" ? "Waiting for heartbeat"
-                                       : Link.status === "retrying" ? "Retrying"
-                                       : Link.status === "disconnected" ? "Disconnected"
-                                       : Link.status === "unavailable" ? "Unavailable" : "Connecting"
+    readonly property string _linkStatus: typeof Link !== "undefined" && Link !== null ? Link.status : "disconnected"
+    readonly property color statusTone: _linkStatus === "connected" ? Token.color_status_ok
+                                      : _linkStatus === "disconnected" || _linkStatus === "unavailable" ? Token.color_text_muted
+                                      : _linkStatus === "retrying" ? Token.color_status_danger : Token.color_status_warn
+    readonly property string statusText: _linkStatus === "connected" ? "Connected"
+                                       : _linkStatus === "waiting" ? "Waiting for heartbeat"
+                                       : _linkStatus === "retrying" ? "Retrying"
+                                       : _linkStatus === "disconnected" ? "Disconnected"
+                                       : _linkStatus === "unavailable" ? "Unavailable" : "Connecting"
 
     background: Rectangle {
         radius: Token.dimension_radius_xl; color: Token.color_ui_glassStrong

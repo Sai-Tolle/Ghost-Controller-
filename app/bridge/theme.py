@@ -11,7 +11,7 @@ light automatically so the marks stay readable either way.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Property, Qt, Signal, Slot
+from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication
 
 from app.bridge.settings import app_settings
@@ -82,15 +82,15 @@ class ThemeController(QObject):
         return self._token.property("theme") if self._token is not None else "dark"
 
     @Property(str, notify=changed)
-    def hudColor(self) -> str:  # noqa: N802
+    def hudColor(self) -> str:
         return self._hud
 
     @Property("QVariantList", constant=True)
-    def hudPresets(self) -> list:  # noqa: N802
+    def hudPresets(self) -> list:
         return HUD_PRESETS
 
     @Slot(str)
-    def setHudColor(self, color: str) -> None:  # noqa: N802
+    def setHudColor(self, color: str) -> None:
         c = QColor(color)
         if not c.isValid():
             return
@@ -103,11 +103,11 @@ class ThemeController(QObject):
         self._apply()
 
     @Property(bool, notify=changed)
-    def hudTapes(self) -> bool:  # noqa: N802
+    def hudTapes(self) -> bool:
         return self._tapes
 
     @Slot(bool)
-    def setHudTapes(self, on: bool) -> None:  # noqa: N802
+    def setHudTapes(self, on: bool) -> None:
         on = bool(on)
         if on == self._tapes:
             return
@@ -116,7 +116,7 @@ class ThemeController(QObject):
         self.changed.emit()
 
     @Slot(str)
-    def setPreference(self, pref: str) -> None:  # noqa: N802
+    def setPreference(self, pref: str) -> None:
         if pref not in CHOICES or pref == self._pref:
             return
         self._pref = pref

@@ -64,7 +64,7 @@ URL_SCHEMES = ("rtsp", "rtsps", "rtmp", "rtmps", "srt", "udp", "rtp", "tcp", "ht
 URL_PROTOCOLS = "tcp,udp,rtp,rtsp,rtsps,rtmp,rtmps,rtmpt,srt,http,https,tls,crypto,hls,httpproxy"
 
 H264_RTP_TYPES = {1, 5, 7, 8, 24, 28}       # slice, IDR, SPS, PPS, STAP-A, FU-A
-H265_RTP_TYPES = set(range(0, 22)) | set(range(32, 41)) | {48, 49}
+H265_RTP_TYPES = set(range(22)) | set(range(32, 41)) | {48, 49}
 
 
 def classify_udp_payload(data: bytes) -> str | None:
@@ -196,7 +196,6 @@ class VideoWorker:
     # ---- worker loop ----
 
     def _loop(self) -> None:
-        current_kind = None
         cv2 = None
         try:
             import cv2  # numpy+opencv wheels for py3.10; deferred so boot never hard-requires them
@@ -257,7 +256,7 @@ class VideoWorker:
                     return None
                 try:
                     data = sock.recv(65536)
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 seen += 1
                 kind = classify_udp_payload(data)
@@ -409,8 +408,8 @@ class VideoWorker:
             finally:
                 try:
                     container.close()
-                except Exception:
-                    pass
+                except OSError as exc:
+                    print(f"[video] container close error (ignored): {exc}")
             if not self._stop.is_set() and not self._wake.is_set():
                 self._hub.last_error = f"{tag} stream ended; reopening"
                 self._stop.wait(1.0)
@@ -438,9 +437,10 @@ class VideoWorker:
             self._stop.wait(1.0 / 30.0)
 
     def _run_mjpeg(self, url: str) -> None:
+        from urllib.request import urlopen
+
         import cv2
         import numpy as np
-        from urllib.request import urlopen
 
         buf = b""
         # urlopen also speaks file:// and ftp://. The controller validates the
@@ -548,8 +548,8 @@ class VideoWorker:
             finally:
                 try:
                     cap.release()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 — OpenCV release may raise on broken capture
+                    print(f"[video] capture release error (ignored): {exc}")
             # fall through: outer loop retries the open while not stopped
 
 

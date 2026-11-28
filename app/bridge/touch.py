@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Property, Qt, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QEvent, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QInputDevice, QKeyEvent
 
 from app.bridge.settings import app_settings
@@ -56,7 +56,7 @@ class TouchController(QObject):
         return raw if raw in ("auto", "true", "false") else "auto"
 
     @Property(bool, notify=changed)
-    def touchMode(self) -> bool:  # noqa: N802
+    def touchMode(self) -> bool:
         if self._pref == "true":
             return True
         if self._pref == "false":
@@ -64,15 +64,15 @@ class TouchController(QObject):
         return _detect_edge_touch(self._app)
 
     @Property(str, notify=changed)
-    def touchPreference(self) -> str:  # noqa: N802
+    def touchPreference(self) -> str:
         return self._pref
 
     @Property(bool, constant=True)
-    def singleWindow(self) -> bool:  # noqa: N802
+    def singleWindow(self) -> bool:
         return self._single_window
 
     @Slot(bool)
-    def setTouchMode(self, on: bool) -> None:  # noqa: N802
+    def setTouchMode(self, on: bool) -> None:
         val = "true" if bool(on) else "false"
         if val == self._pref:
             return
@@ -83,7 +83,7 @@ class TouchController(QObject):
         self.changed.emit()
 
     @Slot()
-    def resetTouchMode(self) -> None:  # noqa: N802
+    def resetTouchMode(self) -> None:
         if self._pref == "auto":
             return
         self._pref = "auto"
@@ -93,7 +93,7 @@ class TouchController(QObject):
         self.changed.emit()
 
     @Slot(QObject, int, str)
-    def sendKey(self, target: QObject | None, key: int, text: str = "") -> None:  # noqa: N802
+    def sendKey(self, target: QObject | None, key: int, text: str = "") -> None:
         """Send genuine KeyPress + KeyRelease events to `target` (or current
         focusObject) so QML validators, shortcuts, onAccepted, and cursors act
         identically to a hardware keyboard."""

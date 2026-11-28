@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 _EMPTY = {
     "available": False, "component": 0, "name": "", "can_photo": False, "can_video": False,
@@ -70,15 +70,15 @@ class CameraController(QObject):
         return self._state["name"] or "Camera"
 
     @Property(bool, notify=changed)
-    def canPhoto(self) -> bool:  # noqa: N802
+    def canPhoto(self) -> bool:
         return bool(self._state["can_photo"])
 
     @Property(bool, notify=changed)
-    def canVideo(self) -> bool:  # noqa: N802
+    def canVideo(self) -> bool:
         return bool(self._state["can_video"])
 
     @Property(bool, notify=changed)
-    def canZoom(self) -> bool:  # noqa: N802
+    def canZoom(self) -> bool:
         return bool(self._state["can_zoom"])
 
     @Property(bool, notify=changed)
@@ -86,7 +86,7 @@ class CameraController(QObject):
         return bool(self._state["recording"])
 
     @Property(int, notify=changed)
-    def imageCount(self) -> int:  # noqa: N802
+    def imageCount(self) -> int:
         return int(self._state["images"])
 
     @Property(float, notify=changed)
@@ -96,7 +96,7 @@ class CameraController(QObject):
         return -1.0 if z is None else float(z)
 
     @Property(bool, notify=changed)
-    def thermalStream(self) -> bool:  # noqa: N802
+    def thermalStream(self) -> bool:
         """The camera advertises a thermal stream (VIDEO_STREAM_INFORMATION)
         or publishes thermal readings."""
         return bool(self._state["thermal_stream"])
@@ -115,23 +115,23 @@ class CameraController(QObject):
         return {k: v for k, v in t.items() if v is not None} if t else {}
 
     @Slot()
-    def takePhoto(self) -> None:  # noqa: N802
+    def takePhoto(self) -> None:
         if self._cam is not None:
             self._run("PHOTO", self._cam.take_photo)
 
     @Slot()
-    def toggleRecording(self) -> None:  # noqa: N802
+    def toggleRecording(self) -> None:
         if self._cam is not None:
             want = not self.recording
             self._run("VIDEO", lambda: self._cam.set_recording(want))
 
     @Slot(float)
-    def setZoom(self, percent: float) -> None:  # noqa: N802
+    def setZoom(self, percent: float) -> None:
         if self._cam is not None:
             self._run("ZOOM", lambda: self._cam.set_zoom(percent))
 
     @Property(int, notify=changed)
-    def activeComponent(self) -> int:  # noqa: N802
+    def activeComponent(self) -> int:
         return int(self._state.get("component") or 0)
 
     @Property("QVariantList", notify=changed)
@@ -143,7 +143,7 @@ class CameraController(QObject):
         return list(self._state.get("streams") or [])
 
     @Slot(int)
-    def selectCamera(self, comp_id: int) -> None:  # noqa: N802
+    def selectCamera(self, comp_id: int) -> None:
         if self._cam is not None:
             res = self._cam.select_camera(comp_id)
             snap = self._cam.snapshot()
@@ -154,7 +154,7 @@ class CameraController(QObject):
                 publish("CAMERA", res)
 
     @Slot(int, int, result="QVariantMap")
-    def selectStream(self, comp_id: int, stream_id: int) -> dict:  # noqa: N802
+    def selectStream(self, comp_id: int, stream_id: int) -> dict:
         if self._cam is None:
             return {}
         res = self._cam.select_stream(comp_id, stream_id)

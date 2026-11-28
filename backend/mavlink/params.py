@@ -25,10 +25,11 @@ import re
 import struct
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
+
 mavutil.set_dialect("all")
 
 M = mavutil.mavlink
@@ -63,7 +64,7 @@ def decode_value(raw: float, ptype: int, bytewise: bool):
     if not is_int:
         return float(raw)
     if not bytewise:
-        return int(round(raw))
+        return round(raw)
     buf = struct.pack("<f", raw)
     size = struct.calcsize(code)
     return struct.unpack(code, buf[:size])[0]
@@ -140,7 +141,7 @@ def component_label(comp_id: int) -> str:
 
 def export_text(params: dict, sysid: int = 1, compid: int = 1) -> str:
     """QGroundControl .params format (also read by Mission Planner)."""
-    lines = ["# Onboard parameters for Vehicle %d" % sysid, "#",
+    lines = [f"# Onboard parameters for Vehicle {sysid}", "#",
              "# Stack: Ghost Handler GCS", "#",
              "# Vehicle-Id Component-Id Name Value Type"]
     items = []
@@ -200,7 +201,7 @@ class ParamManager:
     SET_TIMEOUT_S = 1.5
     SET_RETRIES = 3
 
-    def __init__(self, mav_conn, is_armed: Optional[Callable[[], bool]] = None) -> None:
+    def __init__(self, mav_conn, is_armed: Callable[[], bool] | None = None) -> None:
         self.mav_conn = mav_conn
         self._cond = threading.Condition()
         self._params: dict[tuple[int, str], dict] = {}
@@ -253,7 +254,7 @@ class ParamManager:
                 complete = False
         return total, received, complete
 
-    def _resolve_key_locked(self, name_or_key: str, comp_id: Optional[int] = None) -> tuple[int, str] | None:
+    def _resolve_key_locked(self, name_or_key: str, comp_id: int | None = None) -> tuple[int, str] | None:
         cid, pname = split_param_key(name_or_key)
         if comp_id is not None:
             cid = int(comp_id)
@@ -397,14 +398,14 @@ class ParamManager:
             return False
         return self.mav_conn.send_mavlink("param_request_list_send", m.target_system, int(comp_id))
 
-    def _send_read_index(self, idx: int, comp_id: Optional[int] = None) -> bool:
+    def _send_read_index(self, idx: int, comp_id: int | None = None) -> bool:
         m = self._master()
         if m is None:
             return False
         tc = int(comp_id) if comp_id is not None else int(m.target_component)
         return self.mav_conn.send_mavlink("param_request_read_send", m.target_system, tc, b"", int(idx))
 
-    def _send_read_name(self, name: str, comp_id: Optional[int] = None) -> bool:
+    def _send_read_name(self, name: str, comp_id: int | None = None) -> bool:
         m = self._master()
         if m is None:
             return False
@@ -417,12 +418,11 @@ class ParamManager:
             self._finish(token, "error", "No vehicle link")
             return
         primary_comp = int(getattr(m, "target_component", 0) or 0)
-        if not missing_only:
+        if not missing_only and not self._send_list(0):
             # Broadcast MAV_COMP_ID_ALL (0) so autopilot + camera/gimbal/companion
             # components all report their parameter lists.
-            if not self._send_list(0):
-                self._finish(token, "error", "No vehicle link")
-                return
+            self._finish(token, "error", "No vehicle link")
+            return
         list_attempts = 0
         fallback_sent = missing_only or primary_comp == 0
         rounds = 0
@@ -518,7 +518,7 @@ class ParamManager:
 
     # ---- single read / write ----------------------------------------------
 
-    def refresh(self, name_or_key: str, comp_id: Optional[int] = None) -> bool:
+    def refresh(self, name_or_key: str, comp_id: int | None = None) -> bool:
         with self._cond:
             resolved = self._resolve_key_locked(name_or_key, comp_id)
         if resolved is not None:
@@ -528,7 +528,7 @@ class ParamManager:
             cid = comp_id if comp_id is not None else parsed_cid
         return self._send_read_name(pname, cid)
 
-    def set_param(self, name_or_key: str, value, comp_id: Optional[int] = None) -> dict:
+    def set_param(self, name_or_key: str, value, comp_id: int | None = None) -> dict:
         """Blocking write with echo verification. Returns
         {"ok": bool, "value": confirmed value or None, "error": str}."""
         if self.is_armed():
@@ -573,7 +573,7 @@ class ParamManager:
                     "error": f"Vehicle kept {format_value(last_seen, ptype)} (rejected or clamped)"}
         return {"ok": False, "value": None, "error": "No confirmation from vehicle"}
 
-    def fetch(self, names, timeout: float = 2.5, comp_id: Optional[int] = None) -> dict:
+    def fetch(self, names, timeout: float = 2.5, comp_id: int | None = None) -> dict:
         """Read specific parameters by name (no full download needed).
         Returns {name: {"value", "type"}} for the ones the vehicle has;
         names the vehicle does not know simply never answer."""

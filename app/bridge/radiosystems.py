@@ -14,7 +14,7 @@ a system in the air must not be able to cut the command link.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from app.bridge.settings import app_settings
 

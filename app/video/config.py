@@ -29,8 +29,6 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QSettings
-
 from app.bridge.settings import app_settings
 
 # Order = the web panel's row order (auto first).

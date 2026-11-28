@@ -24,10 +24,10 @@ import http.client
 import os
 import ssl
 import threading
-import urllib.parse
-from concurrent.futures import Future, ThreadPoolExecutor
 import time
+import urllib.parse
 import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 # GH_OSM_TILE_URL lets you point at a self-hosted / proxy tile server (and lets the tests
@@ -54,9 +54,7 @@ def _private_dir(path: Path) -> bool:
         import stat as _stat
         if not _stat.S_ISDIR(st.st_mode):
             return False
-        if hasattr(os, "getuid") and st.st_uid != os.getuid():
-            return False
-        return True
+        return not (hasattr(os, "getuid") and st.st_uid != os.getuid())
     except OSError:
         return False
 
@@ -202,8 +200,8 @@ class OsmTileFetcher:
             if cb is not None:
                 try:
                     cb(key)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[osm] tile-ready callback error (ignored): {exc}")
         else:
             with self._lock:
                 self._neg[key] = time.monotonic()
@@ -228,7 +226,11 @@ class OsmTileFetcher:
                 if key in self._mem or key in self._inflight:
                     continue
             if self.peek(*key) is None:
-                self._submit(key)
+                try:
+                    self._submit(key)
+                except RuntimeError:
+                    # Interpreter / ThreadPoolExecutor already shutting down.
+                    return
 
     def prefetch_low(self, keys, replace: bool = False) -> None:
         """Queue speculative tiles; `replace` drops the previous speculation

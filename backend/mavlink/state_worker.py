@@ -96,15 +96,19 @@ class StateWorker:
         # Auto-disarm detection: only a disarm while still on the ground right
         # after arming is a pre-flight timeout. A disarm after landing (state
         # ARMED because the vehicle never climbed past 1 m) is normal.
-        if was_armed and not self.armed:
-            if self.state in ["ARMED", "TAKEOFF"] and (now - self.armed_since) < 30.0 \
-                    and self.last_altitude < 0.5:
-                self.event_bus.publish_sync({
-                    "type": "alert",
-                    "timestamp": now,
-                    "level": "warning",
-                    "message": "AUTO DISARMED (PREFLIGHT TIMEOUT)"
-                })
+        if (
+            was_armed
+            and not self.armed
+            and self.state in ["ARMED", "TAKEOFF"]
+            and (now - self.armed_since) < 30.0
+            and self.last_altitude < 0.5
+        ):
+            self.event_bus.publish_sync({
+                "type": "alert",
+                "timestamp": now,
+                "level": "warning",
+                "message": "AUTO DISARMED (PREFLIGHT TIMEOUT)"
+            })
 
         autopilot = self.mav_conn.get_autopilot() if self.mav_conn else "PX4"
         if self.mode_registry is not None:

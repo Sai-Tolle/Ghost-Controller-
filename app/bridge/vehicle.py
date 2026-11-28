@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import threading
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 # Mode catalogue (web modeConfig.ts / backend mode_manager.py), grouped like
 # the web dropdown: MANUAL / ASSISTED / AUTO / ADVANCED.
@@ -169,63 +169,63 @@ class VehicleController(QObject):
     # ---- QML API ---------------------------------------------------------
 
     @Property("QVariantMap", notify=preflightChanged)
-    def preflight(self) -> dict:  # noqa: N802
+    def preflight(self) -> dict:
         return self._preflight
 
     @Property("QVariantList", notify=preflightChanged)
-    def preflightChecks(self) -> list:  # noqa: N802
+    def preflightChecks(self) -> list:
         return self._preflight.get("checks", [])
 
     @Property(bool, notify=preflightChanged)
-    def canArm(self) -> bool:  # noqa: N802
+    def canArm(self) -> bool:
         return bool(self._preflight.get("can_arm", False))
 
     @Property(str, notify=preflightChanged)
-    def preflightStatus(self) -> str:  # noqa: N802
+    def preflightStatus(self) -> str:
         return str(self._preflight.get("overall_status", "WAITING"))
 
     @Property("QVariantMap", notify=lastActionResultChanged)
-    def lastActionResult(self) -> dict:  # noqa: N802
+    def lastActionResult(self) -> dict:
         return self._last_action
 
     @Property(str, notify=connectionChanged)
-    def firmware(self) -> str:  # noqa: N802
+    def firmware(self) -> str:
         """Autopilot firmware reported by the backend's connection event."""
         return self._firmware
 
     @Property("QVariantList", notify=modesChanged)
-    def availableModes(self) -> list:  # noqa: N802
+    def availableModes(self) -> list:
         """Mode catalogue for the detected firmware (dynamic AVAILABLE_MODES first, static fallback)."""
         return self._modes
 
     @Property(str, notify=vehicleStateChanged)
-    def vehicleState(self) -> str:  # noqa: N802
+    def vehicleState(self) -> str:
         return self._vehicle_state
 
     @Property("QVariantMap", notify=healthChanged)
-    def health(self) -> dict:  # noqa: N802
+    def health(self) -> dict:
         return self._health
 
     @Property(bool, notify=healthChanged)
-    def healthReady(self) -> bool:  # noqa: N802
+    def healthReady(self) -> bool:
         return bool(self._health.get("ready", False))
 
     @Property(str, notify=healthChanged)
-    def healthReason(self) -> str:  # noqa: N802
+    def healthReason(self) -> str:
         return str(self._health.get("reason", "INIT"))
 
     @Property(str, notify=healthChanged)
-    def healthMessage(self) -> str:  # noqa: N802
+    def healthMessage(self) -> str:
         return str(self._health.get("message", ""))
 
     @Property(float, notify=takeoffAltitudeChanged)
-    def takeoffAltitude(self) -> float:  # noqa: N802
+    def takeoffAltitude(self) -> float:
         """One takeoff height for the TAKEOFF button AND the mode-menu sequence
         (they used 25 m vs 10 m)."""
         return self._takeoff_alt
 
     @Slot(float)
-    def setTakeoffAltitude(self, metres: float) -> None:  # noqa: N802
+    def setTakeoffAltitude(self, metres: float) -> None:
         from app.bridge.settings import app_settings
         self._takeoff_alt = max(1.0, min(120.0, float(metres)))
         s = app_settings()
@@ -234,13 +234,13 @@ class VehicleController(QObject):
         self.takeoffAltitudeChanged.emit()
 
     @Property(bool, constant=True)
-    def commandable(self) -> bool:  # noqa: N802
+    def commandable(self) -> bool:
         """True when a backend runtime is wired so commands actually go
         somewhere. QML uses this to disable (not just hide) flight actions."""
         return self._runtime is not None
 
     @Property(str, constant=True)
-    def linkTarget(self) -> str:  # noqa: N802
+    def linkTarget(self) -> str:
         """Where the backend is (or would be) listening for a vehicle —
         MAVLINK_CONNECTION if set, else the serial-autodetect→UDP-fallback
         chain. Shown in the NO LINK overlay so 'why not connected' is
@@ -256,72 +256,72 @@ class VehicleController(QObject):
     # ---- commands (same queue as the web REST API) -----------------------
 
     @Slot(str)
-    def setMode(self, mode: str) -> None:  # noqa: N802
+    def setMode(self, mode: str) -> None:
         if self._runtime is not None:
             self._runtime.set_mode(mode)
 
     @Slot()
-    def arm(self) -> None:  # noqa: N802
+    def arm(self) -> None:
         if self._runtime is not None:
             self._runtime.arm()
 
     @Slot()
-    def disarm(self) -> None:  # noqa: N802
+    def disarm(self) -> None:
         if self._runtime is not None:
             self._runtime.disarm()
 
     @Slot()
-    def kill(self) -> None:  # noqa: N802
+    def kill(self) -> None:
         if self._runtime is not None:
             self._runtime.kill()
 
     @Slot(float)
-    def takeoff(self, altitude: float) -> None:  # noqa: N802
+    def takeoff(self, altitude: float) -> None:
         if self._runtime is not None:
             self._runtime.takeoff(altitude)
 
     @Slot()
-    def land(self) -> None:  # noqa: N802
+    def land(self) -> None:
         if self._runtime is not None:
             self._runtime.land()
 
     @Slot()
-    def rtl(self) -> None:  # noqa: N802
+    def rtl(self) -> None:
         if self._runtime is not None:
             self._runtime.rtl()
 
     @Slot()
-    def traceback(self) -> None:  # noqa: N802
+    def traceback(self) -> None:
         """Trigger Traceback / Smart RTL breadcrumb return."""
         if self._runtime is not None:
             self._runtime.traceback()
 
     @Slot()
-    def hold(self) -> None:  # noqa: N802
+    def hold(self) -> None:
         """Stop and hover in place (PX4 Hold/Guided No-GPS or ArduPilot Loiter)."""
         if self._runtime is not None:
             self._runtime.hold()
 
     @Slot(float, float, float)
-    def gotoGlobal(self, lat: float, lon: float, alt: float) -> None:  # noqa: N802
+    def gotoGlobal(self, lat: float, lon: float, alt: float) -> None:
         """Send single-shot Guided global Go-To setpoint."""
         if self._runtime is not None:
             self._runtime.goto_global(lat, lon, alt)
 
     @Slot(float, float, float)
-    def gotoLocal(self, north: float, east: float, alt: float) -> None:  # noqa: N802
+    def gotoLocal(self, north: float, east: float, alt: float) -> None:
         """Send single-shot Guided / Guided No-GPS local NED setpoint."""
         if self._runtime is not None:
             self._runtime.goto_local(north, east, alt)
 
     @Slot(float, float, float)
-    def nudge(self, forward: float, right: float, up: float) -> None:  # noqa: N802
+    def nudge(self, forward: float, right: float, up: float) -> None:
         """Nudge vehicle relative to its current heading in metres."""
         if self._runtime is not None:
             self._runtime.nudge(forward, right, up)
 
     @Slot(float, float, float, float, float)
-    def orbit(self, lat: float, lon: float, alt: float, radius: float, velocity: float) -> None:  # noqa: N802
+    def orbit(self, lat: float, lon: float, alt: float, radius: float, velocity: float) -> None:
         """LIVE ORBIT command (web /command/orbit parity) — goes through the
         same proven command_worker ORBIT path."""
         if self._runtime is not None:

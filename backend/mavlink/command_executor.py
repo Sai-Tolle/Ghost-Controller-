@@ -1,5 +1,6 @@
 import asyncio
 
+
 class CommandExecutor:
     def __init__(self, guard, commands, event_bus):
         self.guard = guard

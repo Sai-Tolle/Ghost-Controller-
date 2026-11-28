@@ -13,21 +13,22 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QUrl, QTimer
-from PySide6.QtGui import QGuiApplication, QFont, QFontDatabase, QIcon
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
+
 # Import QtQuick Python bindings BEFORE engine.load: PySide6 registers wrapper
 # types lazily per Python import. Without this, QML-created windows surface as
 # generic QObject wrappers and isinstance(x, QQuickWindow) is False.
-from PySide6.QtQuick import QQuickWindow, QQuickImageProvider  # noqa: F401
+from PySide6.QtQuick import QQuickImageProvider, QQuickWindow  # noqa: F401
 
 from app.bridge.appinfo import AppInfoController
 from app.bridge.datalake import DataLakeController
+from app.bridge.mapbridge import MapController
+from app.bridge.mission import MissionController
 from app.bridge.telemetry import TelemetryController
 from app.bridge.theme import ThemeController
 from app.bridge.vehicle import VehicleController
-from app.bridge.mapbridge import MapController
-from app.bridge.mission import MissionController
 from app.video.controller import VideoController
 
 
@@ -130,7 +131,6 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     telemetry = TelemetryController(data_lake=lake)
 
     from app.bridge.backend import build_source
-
     from app.bridge.link import apply_at_startup
 
     src, reason = build_source(pre_start=apply_at_startup)

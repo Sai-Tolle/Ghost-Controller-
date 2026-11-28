@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import re
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app.bridge.settings import app_settings
 

@@ -1,6 +1,7 @@
 import asyncio
-from pymavlink import mavutil
 import time
+
+from pymavlink import mavutil
 
 
 class GCSHeartbeat:

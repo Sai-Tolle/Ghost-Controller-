@@ -100,8 +100,8 @@ Item {
         if (closeAfter !== false) popup.close()
         return true
     }
-    readonly property var sync: Battery.vehicleSync
-    readonly property bool syncBusy: sync.state === "reading" || sync.state === "writing"
+    readonly property var sync: typeof Battery !== "undefined" && Battery !== null ? Battery.vehicleSync : ({ state: "idle" })
+    readonly property bool syncBusy: sync ? (sync.state === "reading" || sync.state === "writing") : false
 
     component Field: Column {
         id: fld

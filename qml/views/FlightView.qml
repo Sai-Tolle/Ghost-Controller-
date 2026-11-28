@@ -747,21 +747,24 @@ Item {
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.openVideo() }
     }
     StateCard {                                       // nothing connected yet
+        id: noLinkCard
         anchors.centerIn: parent
         anchors.verticalCenterOffset: -parent.height * 0.06
         visible: !root.link && !root.wasLive
-        readonly property bool off: Link.status === "disconnected"
-        readonly property bool none: Link.status === "unavailable"
+        readonly property string _linkStatus: typeof Link !== "undefined" && Link !== null ? Link.status : "disconnected"
+        readonly property bool _linkAvail: typeof Link !== "undefined" && Link !== null && Link.available
+        readonly property bool off: _linkStatus === "disconnected"
+        readonly property bool none: _linkStatus === "unavailable"
         tone: off || none ? Token.color_text_muted
-            : Link.status === "retrying" ? Token.color_status_danger : Token.color_status_warn
+            : _linkStatus === "retrying" ? Token.color_status_danger : Token.color_status_warn
         heading: off ? qsTr("Disconnected") : none ? qsTr("No vehicle backend") : qsTr("No vehicle link")
         TextButton {
-            visible: Link.available && Link.status === "disconnected"
+            visible: noLinkCard._linkAvail && noLinkCard.off
             label: qsTr("Connect"); tone: "primary"
             onClicked: Link.connectLink()
         }
         TextButton {
-            visible: Link.available
+            visible: noLinkCard._linkAvail
             label: qsTr("Connection Settings")
             onClicked: root.openLink()
         }

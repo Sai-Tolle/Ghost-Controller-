@@ -13,7 +13,7 @@ valuesChanged group signal re-evaluate widget bindings at a bounded rate.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 
 class DataLakeController(QObject):
@@ -47,8 +47,8 @@ class DataLakeController(QObject):
         for _cb_id, cb in self._listeners.get(var_id, []):
             try:
                 cb(var_id, value)
-            except Exception:  # noqa: BLE001 — a bad listener must not kill producers
-                pass
+            except Exception as exc:  # noqa: BLE001 — a bad listener must not kill producers
+                print(f"[datalake] listener error for '{var_id}': {exc}")
 
     def get(self, var_id: str, default=None):
         return self._values.get(var_id, default)
@@ -78,11 +78,11 @@ class DataLakeController(QObject):
     # ---- QML consumer API ----------------------------------------------------
 
     @Slot(str, result="QVariant")
-    def value(self, var_id: str):  # noqa: N802
+    def value(self, var_id: str):
         return self._values.get(var_id)
 
     @Slot(str, result=str)
-    def text(self, var_id: str) -> str:  # noqa: N802
+    def text(self, var_id: str) -> str:
         v = self._values.get(var_id)
         if v is None:
             return "—"
@@ -91,7 +91,7 @@ class DataLakeController(QObject):
         return str(v)
 
     @Property(int, notify=revisionChanged)
-    def revision(self) -> int:  # noqa: N802
+    def revision(self) -> int:
         """Monotonic change counter. QML bindings that depend on *any* lake
         value should read `DataLake.revision` inside the binding so the engine
         registers the dependency:
@@ -100,11 +100,11 @@ class DataLakeController(QObject):
         return self._revision
 
     @Property("QVariantList", notify=valuesChanged)
-    def variableIds(self) -> list:  # noqa: N802
+    def variableIds(self) -> list:
         return self.variable_ids()
 
     @Slot(str, result=bool)
-    def exists(self, var_id: str) -> bool:  # noqa: N802
+    def exists(self, var_id: str) -> bool:
         return var_id in self._values
 
     # ---- internals ------------------------------------------------------------

@@ -1,15 +1,15 @@
-from mavlink.battery_policy import battery_policy
-from dataclasses import dataclass
-from typing import Optional
 import asyncio
 import time
+from dataclasses import dataclass
+
+from mavlink.battery_policy import battery_policy
 
 
 @dataclass
 class CheckResult:
     name: str
     status: str  # PASS / FAIL / WARNING
-    reason: Optional[str] = None
+    reason: str | None = None
 
 
 class PreflightSystem:
@@ -114,9 +114,8 @@ class PreflightSystem:
                 can_arm = False
                 overall_status = "FAILED"
                 break
-            elif check.status == "WARNING":
-                if overall_status != "FAILED":
-                    overall_status = "WARNING"
+            elif check.status == "WARNING" and overall_status != "FAILED":
+                overall_status = "WARNING"
 
         return {
             "timestamp": time.time(),

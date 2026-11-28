@@ -1,9 +1,9 @@
 import time
 from queue import Empty
-from typing import Dict, Any, Optional
+from typing import Any
 
-from mavlink.mode_manager import decode_mode
 from mavlink.battery_policy import battery_policy
+from mavlink.mode_manager import decode_mode
 
 # MODE REQUIREMENTS
 _RC_MODES_PX4 = {"MANUAL", "STABILIZED", "ACRO", "RATTITUDE", "ALTCTL"}
@@ -46,7 +46,7 @@ def requires_local_pos(mode: str, autopilot: str = "PX4") -> bool:
     return False
 
 
-def pack_voltage_v(msg) -> Optional[float]:
+def pack_voltage_v(msg) -> float | None:
     """Pack voltage from BATTERY_STATUS.
 
     `voltages[]` holds PER-CELL millivolts (UINT16_MAX = unused). The old code
@@ -83,13 +83,13 @@ def telemetry_worker(
     last_publish_time = 0
     publish_interval = 0.1  # 10Hz
 
-    state: Dict[str, Optional[Dict[str, Any]]] = {
+    state: dict[str, dict[str, Any] | None] = {
         "attitude": None, "position": None, "battery": None, "heartbeat": None,
         "gps_raw": None, "signal": None, "velocity": None,
         "optical_flow": None, "rangefinder": None, "local_position": None,
         "estimator": None, "nav": None,
     }
-    stamps: Dict[str, float] = {}   # monotonic time of last update per key
+    stamps: dict[str, float] = {}   # monotonic time of last update per key
     ekf_velocity_ts = 0.0
     optical_flow_ts = 0.0
     rangefinder_ts = 0.0
@@ -126,7 +126,7 @@ def telemetry_worker(
             return mav_conn.is_vehicle_alive()
         return bool(last_heartbeat_time and time.monotonic() - last_heartbeat_time <= 5.0)
 
-    def snapshot() -> Dict[str, Any]:
+    def snapshot() -> dict[str, Any]:
         # sub-dicts are replaced (never mutated) so a shallow copy is a safe
         # point-in-time view for the consumer threads.
         return dict(state)

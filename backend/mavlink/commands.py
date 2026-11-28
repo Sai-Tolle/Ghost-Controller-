@@ -3,10 +3,9 @@ import threading
 import time
 from collections import deque
 
-from pymavlink import mavutil
-
 from mavlink.command_guard import CommandType
 from mavlink.mode_manager import decode_mode, get_mode_map
+from pymavlink import mavutil
 
 _POS_MASK_XYZ = 0x0DF8      # ignore vx/vy/vz, afx/afy/afz, yaw, yaw_rate
 _POS_MASK_XYZ_YAW = 0x09F8  # ignore vx/vy/vz, afx/afy/afz, yaw_rate (keep yaw)
@@ -104,9 +103,7 @@ class CommandHandler:
             if now - ts <= POSITION_MAX_AGE_S and int(getattr(g, "fix_type", 0) or 0) >= 3:
                 return True
         pos = self._latest_position()
-        if pos is not None and (getattr(pos, "lat", 0) != 0 or getattr(pos, "lon", 0) != 0):
-            return True
-        return False
+        return bool(pos is not None and (getattr(pos, "lat", 0) != 0 or getattr(pos, "lon", 0) != 0))
 
     def _current_mode(self) -> str:
         if not self.heartbeat_queue:
@@ -359,8 +356,8 @@ class CommandHandler:
             0, ts, tc,
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
             mask,
-            int(round(float(lat) * 1e7)),
-            int(round(float(lon) * 1e7)),
+            round(float(lat) * 1e7),
+            round(float(lon) * 1e7),
             float(rel_alt),
             0.0, 0.0, 0.0,
             0.0, 0.0, 0.0,

@@ -16,14 +16,11 @@ zoom_level/tile_column/tile_row, TMS y-axis flipped to XYZ).
 """
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import sqlite3
 import struct
 from pathlib import Path
-from urllib.parse import urlparse
-
 
 # --------------------------------------------------------------------------
 # slippy-map math
@@ -161,11 +158,11 @@ class PmtilesSource:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._io_lock = __import__("threading").RLock()   # shared handle: seek+read must be atomic
-        self._fh = open(path, "rb")
+        self._fh = open(path, "rb")  # noqa: SIM115 — persistent handle closed in close()
         header = self._fh.read(127)
         if header[:7] != _MAGIC or header[7] != 3:
             raise ValueError(f"{path} is not a PMTiles v3 archive")
-        u64 = lambda off: struct.unpack_from("<Q", header, off)[0]  # noqa: E731
+        u64 = lambda off: struct.unpack_from("<Q", header, off)[0]
         self._root_off, self._root_len = u64(8), u64(16)
         self._meta_off, self._meta_len = u64(24), u64(32)
         self._leaf_off, self._leaf_len = u64(40), u64(48)
@@ -208,7 +205,7 @@ class PmtilesSource:
             if self._internal_compression == _COMPRESSION_GZIP:
                 raw = _gunzip(raw)
             return json.loads(raw)
-        except Exception:
+        except (OSError, ValueError, json.JSONDecodeError):
             return {}
 
     def _find(self, tid: int, entries: list[dict]) -> dict | None:

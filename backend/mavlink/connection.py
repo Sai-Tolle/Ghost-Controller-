@@ -1,13 +1,13 @@
 import os
 import threading
 import time
-from typing import Any, Optional
+from typing import Any
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
+
 mavutil.set_dialect("all")
 from serial.tools import list_ports
-
 
 HEARTBEAT_TIMEOUT = 5.0
 
@@ -26,7 +26,8 @@ def _pi_uart_is_console() -> bool:
     'login shell over serial' left on): never open it then — the console
     corrupts MAVLink and our heartbeats would land in a login prompt."""
     try:
-        cmdline = open("/proc/cmdline").read()
+        with open("/proc/cmdline") as _f:
+            cmdline = _f.read()
     except OSError:
         return False
     real = os.path.basename(os.path.realpath(PI_UART))
@@ -48,12 +49,12 @@ def detect_hardware_ports() -> list:
     return found
 
 
-def detect_hardware_port() -> Optional[str]:
+def detect_hardware_port() -> str | None:
     ports = detect_hardware_ports()
     return ports[0] if ports else None
 
 
-def explain_link_error(exc: Exception, target: Optional[str]) -> str:
+def explain_link_error(exc: Exception, target: str | None) -> str:
     """Turn transport errors into something a field operator can act on."""
     text = str(exc)
     where = target or "the port"
@@ -79,7 +80,7 @@ def explain_link_error(exc: Exception, target: Optional[str]) -> str:
 class MAVLinkConnection:
     def __init__(
         self,
-        connection_string: Optional[str] = None,
+        connection_string: str | None = None,
         baud: int = 115200,
         event_bus=None
     ):
@@ -94,17 +95,17 @@ class MAVLinkConnection:
         self.baud = int(os.getenv("MAVLINK_BAUD", baud))
         self.event_bus = event_bus
 
-        self.master: Optional[Any] = None
-        self.conn_type: Optional[str] = None
+        self.master: Any | None = None
+        self.conn_type: str | None = None
         
         # Vehicle type detection
-        self.autopilot: Optional[str] = None  # "PX4", "ArduCopter", "ArduPlane", etc.
-        self.vehicle_type: Optional[str] = None  # "copter", "plane", "rover"
+        self.autopilot: str | None = None  # "PX4", "ArduCopter", "ArduPlane", etc.
+        self.vehicle_type: str | None = None  # "copter", "plane", "rover"
 
         # Monotonic time avoids false timeouts if the system clock changes.
         self.last_heartbeat: float = 0.0
         self.connected: bool = False
-        self.last_error: Optional[str] = None
+        self.last_error: str | None = None
 
         # All reads and writes use the same lock.  MAVLink frames written by
         # the command worker and GCS heartbeat must not interleave on serial.
@@ -124,7 +125,7 @@ class MAVLinkConnection:
         self._generation = 0
         self._wake = threading.Event()
         self.attempts = 0
-        self.active_target: Optional[str] = None   # what the transport is opened on
+        self.active_target: str | None = None   # what the transport is opened on
         # Called SYNCHRONOUSLY when a link session starts or ends (before the
         # link reads as alive / right after it drops), for per-vehicle caches
         # such as parameters. Event-bus delivery is async and raced requests
@@ -132,7 +133,7 @@ class MAVLinkConnection:
         self.session_listeners: list = []
 
     # RUNTIME LINK CONTROL
-    def configure(self, connection_string: Optional[str], baud: Optional[int] = None) -> None:
+    def configure(self, connection_string: str | None, baud: int | None = None) -> None:
         """Switch the link target at runtime. Empty/None = AUTO (serial
         autodetect, then MAVLINK_FALLBACK UDP). Drops the current transport;
         the reader reconnects on the new target if the link is enabled."""
@@ -311,7 +312,7 @@ class MAVLinkConnection:
                     )
                     return True
 
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — pymavlink/serial backends raise varied transport errors
                     self._close_candidate(candidate)
                     if self._aborted(generation):
                         return False
@@ -332,14 +333,14 @@ class MAVLinkConnection:
             try:
                 if target:
                     target.close()
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f"[MAV] close error (ignored): {exc}")
 
     def _notify_session(self, status: str) -> None:
         for cb in tuple(self.session_listeners):
             try:
                 cb(status)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 — isolate session listener failures
                 print(f"[MAV] session listener error: {exc}")
 
     def _publish_connection(self, status: str, **details):
@@ -428,7 +429,7 @@ class MAVLinkConnection:
             for msg_id, frequency in streams:
                 try:
                     self._request_message(msg_id, frequency)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — firmware may reject individual stream requests
                     # Older firmware may reject individual requests without
                     # invalidating an otherwise healthy heartbeat link.
                     print(f"[MAV] Stream request failed for {msg_id}: {exc}")
@@ -447,7 +448,7 @@ class MAVLinkConnection:
                 return False
             try:
                 return self._send_mavlink_locked(method, *args, **kwargs)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — transport write failure triggers disconnect
                 print(f"[MAV] Send failed: {exc}")
                 self._handle_disconnect(f"send failed: {exc}")
                 return False
@@ -473,7 +474,7 @@ class MAVLinkConnection:
 
                 return msg
 
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — transport/heartbeat failure triggers disconnect
                 print(f"[MAV] Connection lost: {exc}")
                 self._handle_disconnect(str(exc))
                 return None
@@ -527,23 +528,23 @@ class MAVLinkConnection:
             try:
                 if master:
                     master.close()
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f"[MAV] close error on disconnect (ignored): {exc}")
 
         if was_connected:
             self._notify_session("lost")
             self._publish_connection("lost", error=reason)
 
     # ACCESSOR
-    def get_master(self) -> Optional[Any]:
+    def get_master(self) -> Any | None:
         with self._io_lock:
             # Do not expose a half-handshaken transport to command workers.
             return self.master if self.connected else None
     
-    def get_autopilot(self) -> Optional[str]:
+    def get_autopilot(self) -> str | None:
         return self.autopilot
     
-    def get_vehicle_type(self) -> Optional[str]:
+    def get_vehicle_type(self) -> str | None:
         return self.vehicle_type
 
     def heartbeat_age(self) -> float:
