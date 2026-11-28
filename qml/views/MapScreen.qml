@@ -10,28 +10,62 @@ import "../components"
 Item {
     id: root
     signal closeRequested()
+    signal exitPlannerRequested()
 
     readonly property var tm: Telemetry.telemetry
     readonly property real topInset: Token.dimension_hud_topBarHeight
+    property bool plannerMode: false
     property bool gotoArmed: false
     readonly property bool canLocalRadar: root.tm.connected
                                           && root.tm.local_x !== null && root.tm.local_x !== undefined
                                           && root.tm.local_y !== null && root.tm.local_y !== undefined
     property bool preferLocalRadar: false
-    readonly property bool localPlotActive: canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
+    readonly property bool localPlotActive: !root.plannerMode && canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
+
+    onPlannerModeChanged: {
+        if (plannerMode) {
+            gotoArmed = false
+            uploadPanel.visible = false
+        }
+    }
 
     MapView {
         id: map
         anchors.fill: parent
         visible: !root.localPlotActive
+        plannerMode: root.plannerMode
+        addWaypointArmed: root.plannerMode && plannerChrome.tool === "waypoint"
+        addFenceArmed: root.plannerMode && plannerChrome.tool === "fence"
+        deleteArmed: root.plannerMode && (plannerChrome.tool === "deleteWp" || plannerChrome.tool === "deleteFence")
         onUploadOverlayRequested: uploadPanel.openOverlayPicker()
         onLoadTileArchiveRequested: uploadPanel.openTileArchivePicker()
         onMapClicked: function(lat, lon) {
+            if (root.plannerMode) {
+                plannerChrome.handleMapClick(lat, lon)
+                return
+            }
             if (!root.gotoArmed) return
             root.gotoArmed = false
             var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
                       ? root.tm.altitude : Vehicle.takeoffAltitude
             Vehicle.gotoGlobal(lat, lon, alt)
+        }
+        onFencePointClicked: function(index) {
+            if (root.plannerMode) plannerChrome.handleFenceClick(index)
+        }
+    }
+
+    PlannerOverlay {
+        id: plannerChrome
+        objectName: "plannerOverlay"
+        anchors.fill: parent
+        visible: root.plannerMode
+        enabled: root.plannerMode
+        mapView: map
+        z: 18
+        onDoneRequested: {
+            root.plannerMode = false
+            root.exitPlannerRequested()
         }
     }
 
@@ -62,6 +96,7 @@ Item {
 
     // ---- FLIGHT DATA (top left) ------------------------------------------------------------
     Rectangle {
+        visible: !root.plannerMode
         anchors.top: parent.top; anchors.topMargin: root.topInset + 12
         anchors.left: parent.left; anchors.leftMargin: 12
         width: 220
@@ -147,6 +182,7 @@ Item {
 
     // ---- speed / heading pill (bottom left; top centre belongs to the alert banner) -------------
     Rectangle {
+        visible: !root.plannerMode
         anchors.bottom: parent.bottom; anchors.bottomMargin: 16
         anchors.left: parent.left; anchors.leftMargin: 12
         width: hudRow.implicitWidth + 28; height: 34; radius: 17
@@ -168,8 +204,9 @@ Item {
         }
     }
 
-    // ---- OFFLINE + collapse (top right) --------------------------------------------------------
+    // ---- OFFLINE + PLANNER + collapse (top right) ---------------------------------------------
     Row {
+        visible: !root.plannerMode
         anchors.top: parent.top; anchors.topMargin: root.topInset + 12
         anchors.right: parent.right; anchors.rightMargin: 12
         spacing: 8
@@ -244,6 +281,28 @@ Item {
             TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: uploadPanel.visible = !uploadPanel.visible }
         }
         Rectangle {
+            objectName: "mapPlannerBtn"
+            width: plannerBtnRow.implicitWidth + 24; height: 36; radius: 18
+            color: plannerBtnHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
+            border.width: 1
+            border.color: Token.color_ui_line
+            Row {
+                id: plannerBtnRow
+                anchors.centerIn: parent
+                spacing: 6
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "grid"; size: 15
+                       color: Token.color_accent_primary }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.width < 960 ? "Planner" : "Mission Planner"
+                    font.pixelSize: 13; font.weight: Font.Medium
+                    color: Token.color_ui_text
+                }
+            }
+            HoverHandler { id: plannerBtnHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.plannerMode = true }
+        }
+        Rectangle {
             objectName: "mapCollapse"
             width: 36; height: 36; radius: 18
             color: collapseHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
@@ -261,11 +320,12 @@ Item {
         anchors.top: parent.top; anchors.topMargin: root.topInset + 56
         anchors.right: parent.right; anchors.rightMargin: 12
         mapView: map
+        z: 25
     }
 
     // ---- tile status -----------------------------------------------------------------------------------
     Text {
-        visible: map.hasMapDisplay && !root.localPlotActive
+        visible: map.hasMapDisplay && !root.localPlotActive && !root.plannerMode
         anchors.bottom: parent.bottom; anchors.bottomMargin: 4
         anchors.right: parent.right; anchors.rightMargin: 12
         z: 5

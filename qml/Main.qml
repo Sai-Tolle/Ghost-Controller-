@@ -32,7 +32,7 @@ ApplicationWindow {
         sequence: "Escape"
         enabled: root.active && !paramsWindow.active && root.viewMode !== "flight"
                  && (!paramsLoader.item || paramsLoader.item.editing === "")
-        onActivated: root.setView("flight")
+        onActivated: root.viewMode === "planner" ? root.setView("map") : root.setView("flight")
     }
 
     // ---- flight HUD (always mounted: it owns the live video) ----------------------
@@ -44,28 +44,29 @@ ApplicationWindow {
         onOpenVideo: root.videoOpen = true
     }
 
-    // ---- expanded map / planner: created on demand, destroyed on close ---------------
+    // ---- unified expanded map + inline planner: created on demand, one MapView ----
+    onViewModeChanged: {
+        if (mapLoader.item) {
+            mapLoader.item.plannerMode = (viewMode === "planner")
+        }
+    }
     Loader {
         id: mapLoader
         anchors.fill: parent
-        active: root.viewMode === "map"
+        active: root.viewMode === "map" || root.viewMode === "planner"
         source: "views/MapScreen.qml"
+        z: root.viewMode === "planner" ? 25 : 0    // planner bar replaces app TopBar (z:20)
+        onLoaded: if (item) item.plannerMode = (root.viewMode === "planner")
     }
     Connections {
         target: mapLoader.item
         function onCloseRequested() { root.setView("flight") }
-    }
-
-    Loader {
-        id: plannerLoader
-        anchors.fill: parent
-        active: root.viewMode === "planner"
-        source: "views/MissionPlanner.qml"
-        z: 25                                    // above the app TopBar (z:20)
-    }
-    Connections {
-        target: plannerLoader.item
-        function onCloseRequested() { root.setView("flight") }
+        function onExitPlannerRequested() { root.setView("map") }
+        function onPlannerModeChanged() {
+            if (!mapLoader.item) return
+            if (mapLoader.item.plannerMode && root.viewMode === "map") root.setView("planner")
+            else if (!mapLoader.item.plannerMode && root.viewMode === "planner") root.setView("map")
+        }
     }
 
     Loader {

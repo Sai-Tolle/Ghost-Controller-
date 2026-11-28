@@ -320,6 +320,7 @@ Rectangle {
     }
 
     // Touch zoom & Clear Trail controls (bottom-right)
+    readonly property bool _touchOn: typeof Touch !== "undefined" && Touch !== null && Touch.touchMode
     Row {
         anchors.right: parent.right; anchors.rightMargin: 14
         anchors.bottom: parent.bottom; anchors.bottomMargin: 28
@@ -327,7 +328,7 @@ Rectangle {
         z: 6
         Rectangle {
             objectName: "localClearBtn"
-            height: (Touch && Touch.touchMode) ? 42 : 32
+            height: root._touchOn ? 42 : 32
             width: clrText.implicitWidth + 20
             radius: height / 2
             color: Token.color_ui_glassStrong
@@ -341,7 +342,7 @@ Rectangle {
             spacing: 6
             Rectangle {
                 objectName: "localZoomIn"
-                width: (Touch && Touch.touchMode) ? 44 : 34; height: width; radius: width / 2
+                width: root._touchOn ? 44 : 34; height: width; radius: width / 2
                 color: Token.color_ui_glassStrong; border.width: 1; border.color: Token.color_ui_line
                 Text { anchors.centerIn: parent; text: "+"; font.pixelSize: 18; font.weight: Font.Bold; color: Token.color_ui_text }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -349,7 +350,7 @@ Rectangle {
             }
             Rectangle {
                 objectName: "localZoomOut"
-                width: (Touch && Touch.touchMode) ? 44 : 34; height: width; radius: width / 2
+                width: root._touchOn ? 44 : 34; height: width; radius: width / 2
                 color: Token.color_ui_glassStrong; border.width: 1; border.color: Token.color_ui_line
                 Text { anchors.centerIn: parent; text: "−"; font.pixelSize: 18; font.weight: Font.Bold; color: Token.color_ui_text }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
