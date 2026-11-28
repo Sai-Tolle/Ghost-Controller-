@@ -115,12 +115,14 @@ class TelemetryController(QObject):
     sourceChanged = Signal()
     alertsChanged = Signal()
     positionTrackChanged = Signal()
+    localTrackChanged = Signal()
 
     def __init__(self, parent=None, data_lake=None) -> None:
         super().__init__(parent)
         self._frame = dict(_FRAME_DEFAULTS)
         self._alerts: list[dict] = []
         self._track: list[list[float]] = []
+        self._local_track: list[list[float]] = []
         self._source_name = "disconnected"
         self._external = None  # M2: BackendRuntimeSource / SimulatedSource
         self._battery = None   # BatteryController (operator battery profile)
@@ -164,6 +166,17 @@ class TelemetryController(QObject):
         """Flown track as [[lat, lon], ...], capped for the map canvas."""
         return self._track
 
+    @Property("QVariantList", notify=localTrackChanged)
+    def localTrack(self) -> list:  # noqa: N802
+        """Local NED track as [[north_m, east_m, alt_m], ...], capped at 600 points."""
+        return self._local_track
+
+    @Slot()
+    def clearLocalTrack(self) -> None:  # noqa: N802
+        if self._local_track:
+            self._local_track = []
+            self.localTrackChanged.emit()
+
     def _append_track(self, frame: dict) -> None:
         lat, lon = frame.get("lat"), frame.get("lon")
         if lat is None or lon is None or not frame.get("connected"):
@@ -174,6 +187,30 @@ class TelemetryController(QObject):
         if len(self._track) > 600:
             self._track = self._track[-600:]
         self.positionTrackChanged.emit()
+
+    def _append_local_track(self, frame: dict) -> None:
+        if not frame.get("connected"):
+            return
+        lx, ly = frame.get("local_x"), frame.get("local_y")
+        if lx is None or ly is None:
+            return
+        lz = frame.get("local_z")
+        alt = frame.get("altitude")
+        if lz is not None:
+            alt_m = -float(lz)
+        elif alt is not None:
+            alt_m = float(alt)
+        else:
+            alt_m = 0.0
+        nx, ey = float(lx), float(ly)
+        if self._local_track:
+            px, py, _ = self._local_track[-1]
+            if ((nx - px) ** 2 + (ey - py) ** 2) ** 0.5 < 0.05:
+                return
+        self._local_track.append([nx, ey, alt_m])
+        if len(self._local_track) > 600:
+            self._local_track = self._local_track[-600:]
+        self.localTrackChanged.emit()
 
     # NOTE: no setMode slot on purpose — mode changes must go through
     # Vehicle.setMode so the backend command_guard/preflight stack applies.
@@ -250,6 +287,7 @@ class TelemetryController(QObject):
     def ingest_frame(self, frame: dict) -> None:
         self._frame = _normalize(frame)
         self._append_track(self._frame)
+        self._append_local_track(self._frame)
         self.telemetryChanged.emit()
 
     # ---- internal --------------------------------------------------------
@@ -268,6 +306,7 @@ class TelemetryController(QObject):
             self._frame = self._battery.apply_to_frame(self._frame)
         self._sync_backend_alerts()
         self._append_track(self._frame)
+        self._append_local_track(self._frame)
         self._publish_lake()
         self.telemetryChanged.emit()
 

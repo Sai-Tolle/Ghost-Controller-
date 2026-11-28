@@ -14,10 +14,16 @@ Item {
     readonly property var tm: Telemetry.telemetry
     readonly property real topInset: Token.dimension_hud_topBarHeight
     property bool gotoArmed: false
+    readonly property bool canLocalRadar: root.tm.connected
+                                          && root.tm.local_x !== null && root.tm.local_x !== undefined
+                                          && root.tm.local_y !== null && root.tm.local_y !== undefined
+    property bool preferLocalRadar: false
+    readonly property bool localPlotActive: canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
 
     MapView {
         id: map
         anchors.fill: parent
+        visible: !root.localPlotActive
         onUploadOverlayRequested: uploadPanel.openOverlayPicker()
         onLoadTileArchiveRequested: uploadPanel.openTileArchivePicker()
         onMapClicked: function(lat, lon) {
@@ -26,6 +32,31 @@ Item {
             var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
                       ? root.tm.altitude : Vehicle.takeoffAltitude
             Vehicle.gotoGlobal(lat, lon, alt)
+        }
+    }
+
+    LocalPositionCanvas {
+        id: localRadar
+        objectName: "localPositionPlot"
+        anchors.fill: parent
+        visible: root.localPlotActive
+        gotoArmed: root.gotoArmed
+        onLocalClicked: function(northM, eastM) {
+            if (!root.gotoArmed) return
+            root.gotoArmed = false
+            var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
+                      ? root.tm.altitude : Vehicle.takeoffAltitude
+            localRadar.setTarget(northM, eastM, alt)
+            Vehicle.gotoLocal(northM, eastM, alt)
+        }
+    }
+
+    Connections {
+        target: Telemetry
+        function onTelemetryChanged() {
+            if (!root.tm.armed && localRadar.activeTarget !== null) {
+                localRadar.clearTarget()
+            }
         }
     }
 
@@ -144,8 +175,32 @@ Item {
         spacing: 8
         z: 5
         Rectangle {
+            objectName: "localModeToggle"
+            visible: root.canLocalRadar && map.hasMapDisplay
+            width: localToggleRow.implicitWidth + 24; height: 36; radius: 18
+            color: root.preferLocalRadar ? Token.color_accent_primary
+                 : localToggleHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
+            border.width: 1
+            border.color: root.preferLocalRadar ? Token.color_accent_primary : Token.color_ui_line
+            Row {
+                id: localToggleRow
+                anchors.centerIn: parent
+                spacing: 6
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "orbit"; size: 15
+                       color: root.preferLocalRadar ? "#FFFFFF" : Token.color_accent_primary }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.preferLocalRadar ? "Global Map" : "Local Radar"
+                    font.pixelSize: 13; font.weight: Font.Medium
+                    color: root.preferLocalRadar ? "#FFFFFF" : Token.color_ui_text
+                }
+            }
+            HoverHandler { id: localToggleHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.preferLocalRadar = !root.preferLocalRadar }
+        }
+        Rectangle {
             objectName: "mapGotoBtn"
-            visible: root.tm.connected && root.tm.armed && typeof root.tm.lat === "number"
+            visible: root.tm.connected && root.tm.armed && (typeof root.tm.lat === "number" || root.localPlotActive)
             width: gotoRow.implicitWidth + 24; height: 36; radius: 18
             color: root.gotoArmed ? Token.color_accent_primary
                  : gotoHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
@@ -159,7 +214,7 @@ Item {
                        color: root.gotoArmed ? "#FFFFFF" : Token.color_accent_primary }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.gotoArmed ? "Tap Map to Go…" : "Fly Here"
+                    text: root.gotoArmed ? (root.localPlotActive ? "Tap Radar to Go…" : "Tap Map to Go…") : "Fly Here"
                     font.pixelSize: 13; font.weight: Font.Medium
                     color: root.gotoArmed ? "#FFFFFF" : Token.color_ui_text
                 }
@@ -210,7 +265,7 @@ Item {
 
     // ---- tile status -----------------------------------------------------------------------------------
     Text {
-        visible: map.hasMapDisplay
+        visible: map.hasMapDisplay && !root.localPlotActive
         anchors.bottom: parent.bottom; anchors.bottomMargin: 4
         anchors.right: parent.right; anchors.rightMargin: 12
         z: 5

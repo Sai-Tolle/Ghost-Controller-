@@ -29,7 +29,11 @@ def command_worker(cmd_queue, command_handler, event_bus, mission_uploader, miss
         mission = data.get("mission")
         validation = mission_safety.validate(mission)
         if not validation["valid"]:
-            return {"success": False, "error": "MISSION_INVALID", "details": validation}
+            issues = validation.get("issues") or []
+            msg = next((i.get("message") for i in issues if i.get("message")), None)
+            if not msg and issues:
+                msg = issues[0].get("reason") or "MISSION_INVALID"
+            return {"success": False, "error": msg or "MISSION_INVALID", "details": validation}
         return mission_uploader.upload_mission(mission)
 
     def mission_clear(_data):

@@ -25,6 +25,27 @@ class MissionSafety:
                 "details": preflight
             })
 
+        # GPS-DENIED COMPATIBILITY CHECK:
+        # Standard MISSION_ITEM_INT uploads use MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
+        # which requires a 3D GPS fix (or at least valid GPS aiding).
+        shared = getattr(self.preflight, "shared_state", None)
+        needs_coords = any(
+            isinstance(wp, dict) and wp.get("command") != "RTL"
+            for wp in (mission or [])
+        )
+        if shared is not None and needs_coords:
+            st = shared.get()
+            fix_type = (st.get("gps") or {}).get("fix_type", 0)
+            gps_ok = bool((st.get("nav") or {}).get("gps_ok")) or (
+                isinstance(fix_type, (int, float)) and fix_type >= 3
+            )
+            if st.get("connected") and not gps_ok:
+                issues.append({
+                    "type": "PREFLIGHT",
+                    "reason": "GPS_REQUIRED_FOR_GLOBAL_MISSION",
+                    "message": "Global waypoint mission requires a 3D GPS fix; use Local Guided / Nudge / Traceback without GPS.",
+                })
+
         # WAYPOINT VALIDATION
         if not mission or len(mission) == 0:
             issues.append({
