@@ -34,22 +34,23 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from app.video.config import DEFAULT_RTP_PORT, MODES, UDP_MODES, VideoConfig
 from app.video.devices import list_capture_devices
+from app.video import thermal as _thermal
+from app.bridge.settings import app_settings
 from app.video.worker import URL_SCHEMES, FrameHub, VideoWorker, redact_url
 
 class VideoImageProvider(QQuickImageProvider):
-    """Serves the newest frame as image://video/<seq> — QML Image elements
-    re-fetch whenever the URL's seq changes, giving repaint + aspect-fit
-    scaling without any Canvas code."""
+    """Serves the newest frame as image://video/<seq> or image://video_pip/<seq>."""
 
-    def __init__(self, controller: "VideoController") -> None:
+    def __init__(self, controller: "VideoController", attr: str = "_image") -> None:
         super().__init__(QQuickImageProvider.Image)
         self._controller = controller
+        self._attr = attr
 
     def requestImage(self, id: str, size, requestedSize):  # noqa: N802
         # PySide6 wants ONLY the QImage here — returning a tuple makes every
         # fetch fail ("Invalid return value ... got tuple"), so the panel
         # would never paint. Size is reported via the passed-in `size` object.
-        img = self._controller._image
+        img = getattr(self._controller, self._attr)
         if img.isNull():
             if size is not None:
                 size.setWidth(0)
@@ -64,6 +65,8 @@ class VideoImageProvider(QQuickImageProvider):
 class VideoController(QObject):
     frameChanged = Signal()
     statusChanged = Signal()
+    pipFrameChanged = Signal()
+    pipStatusChanged = Signal()
     devicesChanged = Signal()
     _devicesFound = Signal("QVariantList")  # scan thread → GUI thread
 
@@ -75,7 +78,17 @@ class VideoController(QObject):
         self._worker = VideoWorker(self._hub)
         self._image = QImage()
         self._frame_seq = 0  # bumped per rendered frame (image://video/<seq>)
-        self._provider = VideoImageProvider(self)
+        self._provider = VideoImageProvider(self, "_image")
+        self._pip_hub = FrameHub()
+        self._pip_worker = VideoWorker(self._pip_hub)
+        self._pip_thread: threading.Thread | None = None
+        self._pip_image = QImage()
+        self._pip_seq = 0
+        self._pip_has_frame = False
+        self._pip_provider = VideoImageProvider(self, "_pip_image")
+        self._pip_mode = "off"
+        self._pip_url = ""
+        self._pip_label = ""
         self._has_frame = False
         self._state = "idle"
         self._label = ""
@@ -86,6 +99,19 @@ class VideoController(QObject):
         self._devices: list[dict] = []
         self._scanning = False
         self._devicesFound.connect(self._on_devices_found)
+        # Thermal / IR enhancement (GCS-side). Off by default; persisted.
+        st = app_settings()
+        pal = str(st.value("video/thermalPalette", "off"))
+        self._palette = pal if pal in _thermal.PALETTE_IDS else "off"
+        ir = str(st.value("video/irMode", "off"))
+        self._ir_mode = ir if ir in _thermal.IR_MODE_IDS else "off"
+        try:
+            iso = int(st.value("video/isotherm", -1))
+        except (TypeError, ValueError):
+            iso = -1
+        self._isotherm = iso if 0 <= iso <= 255 else -1
+        saved_pip = str(st.value("video/pipMode", "off"))
+        saved_pip_url = str(st.value("video/pipUrl", ""))
 
         self._timer = QTimer(self)
         self._timer.setInterval(33)  # ~30 Hz paint tick
@@ -100,6 +126,8 @@ class VideoController(QObject):
         self._thread = threading.Thread(target=self._worker._loop, name="gh-video", daemon=True)
         self._thread.start()
         self._apply_mode(self._config.get_mode())
+        if saved_pip != "off" and saved_pip in MODES:
+            self.setPipSource(saved_pip, saved_pip_url)
 
     # ---- QML properties ---------------------------------------------------
 
@@ -179,6 +207,151 @@ class VideoController(QObject):
     @Property(str, notify=statusChanged)
     def captureDevice(self) -> str:  # noqa: N802
         return self._config.get_custom_url("webcam") or self._config.default_url("webcam")
+
+    # ---- thermal colouring -------------------------------------------------
+
+    @Property("QVariantList", constant=True)
+    def thermalPalettes(self) -> list:  # noqa: N802
+        return [dict(p, gradient=_thermal.palette_gradient(p["id"])) for p in _thermal.PALETTES]
+
+    @Property(str, notify=statusChanged)
+    def thermalPalette(self) -> str:  # noqa: N802
+        """"off" or a palette id; anything else means the stream is treated
+        as grayscale thermal and coloured here."""
+        return self._palette
+
+    @Property(bool, notify=statusChanged)
+    def thermal(self) -> bool:
+        return self._palette != "off"
+
+    @Property(int, notify=statusChanged)
+    def isotherm(self) -> int:
+        """Isotherm threshold 0..255 (relative brightness), -1 = off."""
+        return self._isotherm
+
+    @Slot(str)
+    def setThermalPalette(self, palette: str) -> None:  # noqa: N802
+        if palette not in _thermal.PALETTE_IDS or palette == self._palette:
+            return
+        self._palette = palette
+        app_settings().setValue("video/thermalPalette", palette)
+        self.statusChanged.emit()
+
+    @Slot(int)
+    def setIsotherm(self, level: int) -> None:  # noqa: N802
+        level = int(level)
+        level = level if 0 <= level <= 255 else -1
+        if level == self._isotherm:
+            return
+        self._isotherm = level
+        app_settings().setValue("video/isotherm", level)
+        self.statusChanged.emit()
+
+    @Property("QVariantList", constant=True)
+    def irModes(self) -> list:  # noqa: N802
+        return [dict(m) for m in _thermal.IR_MODES]
+
+    @Property(str, notify=statusChanged)
+    def irMode(self) -> str:  # noqa: N802
+        return self._ir_mode
+
+    @Slot(str)
+    def setIrMode(self, mode: str) -> None:  # noqa: N802
+        if mode not in _thermal.IR_MODE_IDS or mode == self._ir_mode:
+            return
+        self._ir_mode = mode
+        app_settings().setValue("video/irMode", mode)
+        self.statusChanged.emit()
+
+    # ---- secondary PiP stream & MAVLink URI helpers -----------------------
+
+    @Property(bool, notify=pipStatusChanged)
+    def pipEnabled(self) -> bool:  # noqa: N802
+        return self._pip_mode != "off"
+
+    @Property(bool, notify=pipFrameChanged)
+    def pipHasFrame(self) -> bool:  # noqa: N802
+        return self._pip_has_frame
+
+    @Property(int, notify=pipFrameChanged)
+    def pipFrameSeq(self) -> int:  # noqa: N802
+        return self._pip_seq
+
+    @Property(str, notify=pipStatusChanged)
+    def pipMode(self) -> str:  # noqa: N802
+        return self._pip_mode
+
+    @Property(str, notify=pipStatusChanged)
+    def pipUrl(self) -> str:  # noqa: N802
+        return redact_url(self._pip_url)
+
+    @Property(str, notify=pipStatusChanged)
+    def pipLabel(self) -> str:  # noqa: N802
+        return self._pip_label
+
+    @Slot(result=QQuickImageProvider)
+    def pipProvider(self) -> QQuickImageProvider:  # noqa: N802
+        return self._pip_provider
+
+    @Slot(str, result=bool)
+    def applyStreamUri(self, uri: str) -> bool:  # noqa: N802
+        """Switch primary video to a MAVLink VIDEO_STREAM_INFORMATION URI."""
+        u = str(uri or "").strip()
+        if not u:
+            return False
+        low = u.lower()
+        if low.startswith(("rtsp://", "rtsps://")):
+            mode, detail = "rtsp", u
+        elif low.startswith(("http://", "https://")):
+            mode, detail = "mjpeg", u
+        else:
+            mode, detail = "url", u
+        if not self.setCustomUrl(mode, detail):
+            return False
+        self.setMode(mode)
+        return True
+
+    @Slot(str, str)
+    def setPipSource(self, mode: str, url: str = "") -> None:  # noqa: N802
+        m = str(mode or "off").strip()
+        u = str(url or "").strip()
+        if m == "off" or m not in MODES:
+            self._pip_mode = "off"
+            self._pip_url = ""
+            self._pip_label = ""
+            self._pip_has_frame = False
+            self._pip_image = QImage()
+            self._pip_worker.stop()
+            app_settings().setValue("video/pipMode", "off")
+            app_settings().setValue("video/pipUrl", "")
+            self.pipFrameChanged.emit()
+            self.pipStatusChanged.emit()
+            return
+        self._pip_mode = m
+        self._pip_url = u
+        app_settings().setValue("video/pipMode", m)
+        app_settings().setValue("video/pipUrl", u)
+        if self._pip_thread is None or not self._pip_thread.is_alive():
+            self._pip_thread = threading.Thread(target=self._pip_worker._loop, name="gh-video-pip", daemon=True)
+            self._pip_thread.start()
+        detail, spec, lbl = self._build_worker_spec(m, u)
+        self._pip_worker.detail = detail
+        self._pip_worker.start(spec)
+        self._pip_label = f"PiP · {redact_url(detail) if detail else m}"
+        self.pipStatusChanged.emit()
+
+    @Slot()
+    def swapStreams(self) -> None:  # noqa: N802
+        """Swap primary and PiP video sources in one tap."""
+        if self._pip_mode == "off":
+            return
+        old_pri_mode = self._config.get_mode()
+        old_pri_url = self._config.get_custom_url(old_pri_mode)
+        new_pri_mode, new_pri_url = self._pip_mode, self._pip_url
+        if new_pri_url:
+            self._config.set_custom_url(new_pri_mode, new_pri_url)
+        self.setMode(new_pri_mode)
+        self.setPipSource(old_pri_mode, old_pri_url)
 
     @Slot(str, result=str)
     def customUrl(self, mode: str) -> str:  # noqa: N802
@@ -274,67 +447,63 @@ class VideoController(QObject):
         if mode == "webcam":
             self.scanCaptureDevices()
 
-    def _restart(self) -> None:
-        """Resolve the configured mode into a worker spec (source_detector
-        semantics: custom URL first, family defaults second)."""
-        # Defensive: if the worker thread died (decoder crash etc.), respawn
-        # it so a mode switch or manual reconnect still works.
-        if not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._worker._loop, name="gh-video", daemon=True)
-            self._thread.start()
-        self._hub.last_error = None  # the previous source's error is not this one's
-        mode = self._config.get_mode()
-        url = self._config.get_custom_url(mode)
+    def _build_worker_spec(self, mode: str, url: str) -> tuple[str, dict, str]:
         if mode == "auto":
-            # Auto listens on the QGC-convention port (PX4 SITL / drone video
-            # on UDP 5600) and plays H.264 RTP, H.265 RTP or MPEG-TS, whichever
-            # arrives. It does NOT fall back to a synthetic test pattern or
-            # open a webcam — with no stream the panel shows NO SIGNAL.
             try:
                 port = int(url or DEFAULT_RTP_PORT)
             except ValueError:
                 port = DEFAULT_RTP_PORT
-            self._worker.detail = str(port)
-            self._worker.start({"kind": "udp_auto", "port": port})
-            self._state = "connecting"
-            self._label = f"auto · listening UDP {port} — no stream yet"
-            self.statusChanged.emit()
-            return
+            return str(port), {"kind": "udp_auto", "port": port}, f"auto · listening UDP {port} — no stream yet"
         if mode in UDP_MODES:
             default_port = self._config.default_url(mode)
             try:
-                self._worker.detail = str(int(url or default_port))
+                detail = str(int(url or default_port))
             except ValueError:
-                self._worker.detail = default_port
-            self._worker.start({"kind": mode, "port": int(self._worker.detail)})
-        elif mode == "url":
-            self._worker.detail = url
-            self._worker.start({"kind": "url"})
-        elif mode == "test":
-            self._worker.detail = ""
-            self._worker.start({"kind": "test"})
-        elif mode == "mjpeg":
-            self._worker.detail = url or self._config.default_url("mjpeg")
-            self._worker.start({"kind": "mjpeg", "url": self._worker.detail})
-        elif mode == "rtsp":
-            self._worker.detail = url or self._config.default_url("rtsp")
-            self._worker.start({"kind": "rtsp", "url": self._worker.detail})
-        elif mode == "webcam":
-            # Numeric custom URL → camera index; device path stays a string.
+                detail = default_port
+            return detail, {"kind": mode, "port": int(detail)}, f"connecting · {mode}"
+        if mode == "url":
+            return url, {"kind": "url"}, f"connecting · {mode}"
+        if mode == "test":
+            return "", {"kind": "test"}, f"connecting · {mode}"
+        if mode == "mjpeg":
+            detail = url or self._config.default_url("mjpeg")
+            return detail, {"kind": "mjpeg", "url": detail}, f"connecting · {mode}"
+        if mode == "rtsp":
+            detail = url or self._config.default_url("rtsp")
+            return detail, {"kind": "rtsp", "url": detail}, f"connecting · {mode}"
+        if mode == "webcam":
             detail = (url or self._config.default_url("webcam")).strip()
             try:
                 detail = str(int(detail))
             except ValueError:
-                pass  # e.g. /dev/video0 — the worker handles device paths
-            self._worker.detail = detail
-            self._worker.start({"kind": "webcam", "index": detail})
+                pass
+            return detail, {"kind": "webcam", "index": detail}, f"connecting · {mode}"
+        return "", {"kind": "test"}, f"connecting · {mode}"
+
+    def _restart(self) -> None:
+        """Resolve the configured mode into a worker spec (source_detector
+        semantics: custom URL first, family defaults second)."""
+        if not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._worker._loop, name="gh-video", daemon=True)
+            self._thread.start()
+        self._hub.last_error = None
+        mode = self._config.get_mode()
+        url = self._config.get_custom_url(mode)
+        detail, spec, lbl = self._build_worker_spec(mode, url)
+        self._worker.detail = detail
+        self._worker.start(spec)
         self._state = "connecting"
-        self._label = f"connecting · {mode}"
+        self._label = lbl
         self.statusChanged.emit()
 
     def _tick(self) -> None:
         frame = self._hub.latest(max_age=1.0)
         if frame is not None:
+            if self._palette != "off":
+                frame = _thermal.colorize(frame, self._palette,
+                                          self._isotherm if self._isotherm >= 0 else None)
+            elif self._ir_mode != "off":
+                frame = _thermal.enhance_ir(frame, self._ir_mode)
             h, w = frame.shape[:2]
             self._image = QImage(frame.data, w, h, 3 * w, QImage.Format_BGR888).copy()
             self._has_frame = True
@@ -350,9 +519,6 @@ class VideoController(QObject):
                 self._label = f"LIVE · {self.sourceLabel}" + (f" ({detected})" if detected else "")
                 self.statusChanged.emit()
         else:
-            # No fresh frame (hub drops frames older than 1 s). _has_frame used
-            # to stay True forever, so a dead stream left the LAST frame frozen
-            # on screen looking live and the SIGNAL LOST overlay never fired.
             if self._has_frame:
                 self._has_frame = False
                 self.frameChanged.emit()
@@ -364,6 +530,18 @@ class VideoController(QObject):
                 self._state = "error"
                 self._label = self._hub.last_error
                 self.statusChanged.emit()
+
+        if self._pip_mode != "off":
+            pip_frame = self._pip_hub.latest(max_age=1.0)
+            if pip_frame is not None:
+                ph, pw = pip_frame.shape[:2]
+                self._pip_image = QImage(pip_frame.data, pw, ph, 3 * pw, QImage.Format_BGR888).copy()
+                self._pip_has_frame = True
+                self._pip_seq += 1
+                self.pipFrameChanged.emit()
+            elif self._pip_has_frame:
+                self._pip_has_frame = False
+                self.pipFrameChanged.emit()
 
     def _measure_fps(self) -> None:
         now = time.monotonic()
@@ -387,3 +565,4 @@ class VideoController(QObject):
         self._timer.stop()
         self._fps_timer.stop()
         self._worker.stop()
+        self._pip_worker.stop()

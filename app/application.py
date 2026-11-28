@@ -167,7 +167,9 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     link = LinkController(runtime)
     radios = RadioSystems(video, link)
     params = ParamController(runtime)
+    from app.bridge.camera import CameraController
     from app.bridge.touch import TouchController
+    camera = CameraController(runtime)
     touch = TouchController(app)
     engine.rootContext().setContextProperty("AppInfo", app_info)
     engine.rootContext().setContextProperty("Telemetry", telemetry)
@@ -180,11 +182,13 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     engine.rootContext().setContextProperty("Link", link)
     engine.rootContext().setContextProperty("Radios", radios)
     engine.rootContext().setContextProperty("Params", params)
+    engine.rootContext().setContextProperty("Camera", camera)
     engine.rootContext().setContextProperty("Touch", touch)
     # NOTE: no image://map provider any more — tiles load as file:// URLs
     # (MapBridge.tileUrl). A Python image provider runs on Qt's pixmap-reader
     # thread and could deadlock against Python on the GUI thread.
     engine.addImageProvider("video", video.provider())
+    engine.addImageProvider("video_pip", video.pipProvider())
 
     # Vehicle position seeds the planner's home marker (H) ONCE per link —
     # re-latching it every tick (previous behavior) made home follow the

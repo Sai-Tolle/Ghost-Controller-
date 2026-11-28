@@ -19,6 +19,7 @@ from app.bridge.settings import app_settings
 KEY = "ui/appearance"
 CHOICES = ("dark", "light", "system")
 HUD_KEY = "ui/hudColor"
+TAPES_KEY = "ui/hudTapes"
 DEFAULT_HUD = "#FFFFFF"
 # Presets shown as swatches; any other valid colour is accepted as "custom".
 HUD_PRESETS = [
@@ -49,6 +50,9 @@ class ThemeController(QObject):
         self._pref = pref if pref in CHOICES else "dark"
         hud = QColor(str(app_settings().value(HUD_KEY, DEFAULT_HUD)))
         self._hud = hud.name().upper() if hud.isValid() else DEFAULT_HUD
+        # Speed / altitude edge tapes: off by default (the bottom cluster shows
+        # both numbers); pilots used to tapes can bring them back.
+        self._tapes = str(app_settings().value(TAPES_KEY, "false")).lower() in ("1", "true")
         hints = app.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(lambda *_: self._apply())
@@ -97,6 +101,19 @@ class ThemeController(QObject):
         self._hud = name
         app_settings().setValue(HUD_KEY, name)
         self._apply()
+
+    @Property(bool, notify=changed)
+    def hudTapes(self) -> bool:  # noqa: N802
+        return self._tapes
+
+    @Slot(bool)
+    def setHudTapes(self, on: bool) -> None:  # noqa: N802
+        on = bool(on)
+        if on == self._tapes:
+            return
+        self._tapes = on
+        app_settings().setValue(TAPES_KEY, "true" if on else "false")
+        self.changed.emit()
 
     @Slot(str)
     def setPreference(self, pref: str) -> None:  # noqa: N802

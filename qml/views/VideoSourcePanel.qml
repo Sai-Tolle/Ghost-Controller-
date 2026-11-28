@@ -111,6 +111,224 @@ Rectangle {
             }
         }
 
+        // MAVLink-discovered camera streams (hidden when vehicle has none)
+        Column {
+            objectName: "discoveredStreamsSection"
+            visible: typeof Camera !== "undefined" && Camera !== null && Camera.streams.length > 0
+            width: parent.width
+            spacing: 6
+            Text { text: "Vehicle Camera Streams"; font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_textDim }
+            Repeater {
+                model: (typeof Camera !== "undefined" && Camera !== null) ? Camera.streams : []
+                delegate: Rectangle {
+                    required property var modelData
+                    width: col.width; height: 42; radius: 8
+                    color: Token.color_ui_fill
+                    border.width: 1; border.color: modelData.thermal ? Token.color_accent_primary : Token.color_ui_line
+                    Row {
+                        anchors.fill: parent; anchors.margins: 8; spacing: 6
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - streamBtns.width - 8
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                text: modelData.name + (modelData.thermal ? " · Thermal" : "")
+                                font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_text
+                            }
+                            Text {
+                                width: parent.width; elide: Text.ElideRight
+                                text: (modelData.type || "STREAM") + (modelData.width > 0 ? " · " + modelData.width + "x" + modelData.height : "")
+                                font.pixelSize: 10; color: Token.color_text_muted
+                            }
+                        }
+                        Row {
+                            id: streamBtns
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 4
+                            TextButton {
+                                label: "Main"; height: 24; width: 46; tone: "primary"
+                                onClicked: {
+                                    var st = Camera.selectStream(modelData.comp, modelData.stream_id)
+                                    if (st.uri) Video.applyStreamUri(st.uri)
+                                    root.showFeedback("Main → " + modelData.name, true)
+                                }
+                            }
+                            TextButton {
+                                visible: modelData.uri !== ""
+                                label: "PiP"; height: 24; width: 38
+                                onClicked: {
+                                    var low = (modelData.uri || "").toLowerCase()
+                                    var pmode = low.indexOf("rtsp") === 0 ? "rtsp" : (low.indexOf("http") === 0 ? "mjpeg" : "url")
+                                    Video.setPipSource(pmode, modelData.uri)
+                                    root.showFeedback("PiP → " + modelData.name, true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Vision: Thermal palette, Isotherm, & IR / Night Vision enhancement
+        Rectangle {
+            objectName: "visionSection"
+            width: parent.width
+            height: visCol.implicitHeight + 16
+            radius: 9
+            color: Token.color_ui_fill
+            border.width: 1; border.color: Token.color_ui_line
+            Column {
+                id: visCol
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.top: parent.top; anchors.margins: 8
+                spacing: 7
+                Text { text: "Thermal & IR Vision"; font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_textDim }
+                Flow {
+                    width: parent.width
+                    spacing: 5
+                    Repeater {
+                        model: Video.thermalPalettes
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool active: Video.thermalPalette === modelData.id
+                            height: 24
+                            width: palLbl.implicitWidth + (modelData.gradient.length > 0 ? 22 : 14)
+                            radius: 6
+                            color: active ? Token.color_ui_accentSoft : Token.color_ui_glass
+                            border.width: 1
+                            border.color: active ? Token.color_accent_primary : Token.color_ui_line
+                            Row {
+                                anchors.centerIn: parent; spacing: 4
+                                Rectangle {
+                                    visible: modelData.gradient.length > 0
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 10; height: 10; radius: 2
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0.0; color: modelData.gradient.length > 0 ? modelData.gradient[0] : "#000000" }
+                                        GradientStop { position: 0.5; color: modelData.gradient.length > 7 ? modelData.gradient[7] : "#888888" }
+                                        GradientStop { position: 1.0; color: modelData.gradient.length > 0 ? modelData.gradient[modelData.gradient.length - 1] : "#FFFFFF" }
+                                    }
+                                }
+                                Text { id: palLbl; anchors.verticalCenter: parent.verticalCenter; text: modelData.label
+                                       font.pixelSize: 10; font.weight: active ? Font.DemiBold : Font.Normal; color: Token.color_ui_text }
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: Video.setThermalPalette(modelData.id) }
+                        }
+                    }
+                }
+                Row {
+                    visible: Video.thermal
+                    width: parent.width; spacing: 6
+                    TextButton {
+                        objectName: "isothermToggleBtn"
+                        height: 22; width: 64
+                        label: Video.isotherm >= 0 ? ("Iso " + Video.isotherm) : "Iso Off"
+                        tone: Video.isotherm >= 0 ? "primary" : "neutral"
+                        onClicked: Video.setIsotherm(Video.isotherm >= 0 ? -1 : 210)
+                    }
+                    Slider {
+                        id: isoSlider
+                        width: parent.width - 70; height: 22
+                        from: 0; to: 255; stepSize: 1
+                        value: Video.isotherm >= 0 ? Video.isotherm : 210
+                        onMoved: Video.setIsotherm(Math.round(value))
+                    }
+                }
+                Row {
+                    width: parent.width; spacing: 6
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: "IR Mode"; font.pixelSize: 11; color: Token.color_ui_textDim }
+                    SegControl {
+                        width: parent.width - 54
+                        options: Video.irModes
+                        current: Video.irMode
+                        onPicked: function(id) { Video.setIrMode(id) }
+                    }
+                }
+            }
+        }
+
+        // Dual-stream Picture-in-Picture (e.g. EO + Thermal secondary stream)
+        Rectangle {
+            objectName: "pipSection"
+            width: parent.width
+            height: pipCol.implicitHeight + 16
+            radius: 9
+            color: Token.color_ui_fill
+            border.width: 1; border.color: Video.pipEnabled ? Token.color_accent_primary : Token.color_ui_line
+            Column {
+                id: pipCol
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.top: parent.top; anchors.margins: 8
+                spacing: 6
+                Row {
+                    width: parent.width; spacing: 6
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: "Dual Stream (PiP)"; font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_textDim }
+                    Item { width: parent.width - 170; height: 1 }
+                    TextButton {
+                        objectName: "pipSwapBtn"
+                        visible: Video.pipEnabled
+                        height: 22; width: 54; label: "Swap"
+                        onClicked: { Video.swapStreams(); root.showFeedback("Swapped primary & PiP streams", true) }
+                    }
+                }
+                Flow {
+                    width: parent.width; spacing: 4
+                    Repeater {
+                        model: [
+                            { id: "off", label: "Off" },
+                            { id: "rtsp", label: "RTSP" },
+                            { id: "mjpeg", label: "MJPEG" },
+                            { id: "udp_rtp", label: "UDP RTP" },
+                            { id: "webcam", label: "Webcam" },
+                        ]
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool on: Video.pipMode === modelData.id
+                            height: 22; width: pipChipTxt.implicitWidth + 14; radius: 6
+                            color: on ? Token.color_accent_primary : Token.color_ui_glass
+                            border.width: 1; border.color: on ? Token.color_accent_primary : Token.color_ui_line
+                            Text { id: pipChipTxt; anchors.centerIn: parent; text: modelData.label; font.pixelSize: 10
+                                   color: on ? "#FFFFFF" : Token.color_ui_text }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                gesturePolicy: TapHandler.ReleaseWithinBounds
+                                onTapped: {
+                                    if (modelData.id === "off") Video.setPipSource("off", "")
+                                    else Video.setPipSource(modelData.id, pipUrlField.text)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    visible: Video.pipMode !== "off"
+                    width: parent.width; spacing: 6
+                    TextField {
+                        id: pipUrlField
+                        width: parent.width - 62; height: 28
+                        color: Token.color_ui_text
+                        placeholderTextColor: Token.color_text_disabled
+                        font.pixelSize: 11
+                        leftPadding: 8
+                        placeholderText: Video.pipMode === "udp_rtp" ? "5601" : (Video.pipMode === "webcam" ? "0 or /dev/video0" : "rtsp://... or http://...")
+                        text: Video.pipUrl
+                        onAccepted: Video.setPipSource(Video.pipMode, text)
+                        background: Rectangle {
+                            radius: 6; color: Token.color_ui_glass
+                            border.width: pipUrlField.activeFocus ? 1.5 : 1
+                            border.color: pipUrlField.activeFocus ? Token.color_accent_primary : Token.color_ui_line
+                        }
+                    }
+                    TextButton {
+                        height: 26; width: 56; label: "Apply"; tone: "primary"
+                        onClicked: Video.setPipSource(Video.pipMode, pipUrlField.text)
+                    }
+                }
+            }
+        }
+
         SegControl {
             width: parent.width
             options: [{ id: "radio", label: "Radio System" }, { id: "manual", label: "Manual" }]

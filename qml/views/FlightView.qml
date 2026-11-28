@@ -24,14 +24,84 @@ Item {
     readonly property real topInset: Token.dimension_hud_topBarHeight
 
     // ---- video layer ---------------------------------------------------------
+    readonly property bool camAvailable: typeof Camera !== "undefined" && Camera !== null && Camera.available
+    readonly property var activePaletteObj: {
+        var pals = Video.thermalPalettes || []
+        for (var i = 0; i < pals.length; ++i) {
+            if (pals[i].id === Video.thermalPalette) return pals[i]
+        }
+        return null
+    }
     Rectangle { anchors.fill: parent; color: Token.color_hud_videoBg }
     Image {
+        id: videoImg
         anchors.fill: parent
         visible: root.showVideo
         source: root.showVideo ? "image://video/" + Video.frameSeq : ""
         fillMode: Image.PreserveAspectFit        // never crop or stretch the camera image
         cache: false
         asynchronous: false
+
+        // Radiometric Min/Max temperature spot markers aligned to fitted image rect
+        Item {
+            id: radiometricOverlay
+            objectName: "radiometricOverlay"
+            readonly property bool ok: root.showVideo && root.camAvailable && Camera.radiometric
+            visible: ok
+            x: (videoImg.width - videoImg.paintedWidth) / 2
+            y: (videoImg.height - videoImg.paintedHeight) / 2
+            width: videoImg.paintedWidth
+            height: videoImg.paintedHeight
+
+            // Hot spot (max)
+            Item {
+                id: hotSpot
+                readonly property var th: root.camAvailable ? Camera.thermal : ({})
+                visible: typeof th.max_x === "number" && typeof th.max_y === "number"
+                x: (th.max_x || 0) * parent.width
+                y: (th.max_y || 0) * parent.height
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 14; height: 14; radius: 7
+                    color: "transparent"; border.width: 2; border.color: "#FF453A"
+                }
+                Rectangle {
+                    x: 10; y: -10
+                    width: maxLbl.implicitWidth + 10; height: 18; radius: 4
+                    color: Qt.rgba(0, 0, 0, 0.72)
+                    Text {
+                        id: maxLbl
+                        anchors.centerIn: parent
+                        text: typeof hotSpot.th.max === "number" ? hotSpot.th.max.toFixed(1) + "°C" : ""
+                        font.pixelSize: 10; font.weight: Font.Bold; color: "#FF6961"
+                    }
+                }
+            }
+            // Cold spot (min)
+            Item {
+                id: coldSpot
+                readonly property var th: root.camAvailable ? Camera.thermal : ({})
+                visible: typeof th.min_x === "number" && typeof th.min_y === "number"
+                x: (th.min_x || 0) * parent.width
+                y: (th.min_y || 0) * parent.height
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 14; height: 14; radius: 7
+                    color: "transparent"; border.width: 2; border.color: "#38BDF8"
+                }
+                Rectangle {
+                    x: 10; y: -10
+                    width: minLbl.implicitWidth + 10; height: 18; radius: 4
+                    color: Qt.rgba(0, 0, 0, 0.72)
+                    Text {
+                        id: minLbl
+                        anchors.centerIn: parent
+                        text: typeof coldSpot.th.min === "number" ? coldSpot.th.min.toFixed(1) + "°C" : ""
+                        font.pixelSize: 10; font.weight: Font.Bold; color: "#7DD3FC"
+                    }
+                }
+            }
+        }
     }
 
     // ---- heading tape + roll scale (top centre; clears the alert banner) --------------
@@ -459,6 +529,179 @@ Item {
                 topPadding: 12
                 spacing: 10
             }
+        }
+    }
+
+    // ---- Camera controls HUD (shown only when MAVLink camera answers) -----------------
+    Rectangle {
+        id: cameraHud
+        objectName: "cameraHud"
+        visible: root.camAvailable
+        anchors.top: mapBtn.bottom
+        anchors.topMargin: 10
+        anchors.right: parent.right
+        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 12 : 16
+        width: camHudCol.implicitWidth + 20
+        height: camHudCol.implicitHeight + 16
+        radius: Token.dimension_radius_lg
+        color: Token.color_ui_glassStrong
+        border.width: 1; border.color: Token.color_ui_line
+        z: 12
+        SoftShadow {}
+
+        Column {
+            id: camHudCol
+            anchors.centerIn: parent
+            spacing: 6
+            Row {
+                spacing: 6
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.camAvailable ? Camera.name : ""
+                    font.pixelSize: 11; font.weight: Font.DemiBold
+                    color: Token.color_ui_text
+                }
+                TextButton {
+                    visible: root.camAvailable && Camera.cameras.length > 1
+                    height: 20; width: 46; label: "Next"
+                    onClicked: {
+                        var cams = Camera.cameras
+                        var cur = Camera.activeComponent
+                        for (var i = 0; i < cams.length; ++i) {
+                            if (cams[i].comp === cur) {
+                                Camera.selectCamera(cams[(i + 1) % cams.length].comp)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+            Row {
+                spacing: 6
+                TextButton {
+                    objectName: "camPhotoBtn"
+                    visible: root.camAvailable && Camera.canPhoto
+                    height: 26; width: 62
+                    label: (root.camAvailable && Camera.imageCount > 0) ? ("Photo " + Camera.imageCount) : "Photo"
+                    onClicked: Camera.takePhoto()
+                }
+                TextButton {
+                    objectName: "camRecBtn"
+                    visible: root.camAvailable && Camera.canVideo
+                    height: 26; width: 58
+                    label: (root.camAvailable && Camera.recording) ? "● Rec" : "Rec"
+                    tone: (root.camAvailable && Camera.recording) ? "danger" : "neutral"
+                    onClicked: Camera.toggleRecording()
+                }
+                TextButton {
+                    objectName: "camZoomOutBtn"
+                    visible: root.camAvailable && Camera.canZoom
+                    height: 26; width: 28; label: "−"
+                    onClicked: Camera.setZoom(Math.max(0, (Camera.zoom >= 0 ? Camera.zoom : 20) - 20))
+                }
+                Text {
+                    visible: root.camAvailable && Camera.canZoom && Camera.zoom >= 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (root.camAvailable && Camera.zoom >= 0) ? (Math.round(Camera.zoom) + "%") : ""
+                    font.pixelSize: 11; font.features: { "tnum": 1 }
+                    color: Token.color_ui_text
+                }
+                TextButton {
+                    objectName: "camZoomInBtn"
+                    visible: root.camAvailable && Camera.canZoom
+                    height: 26; width: 28; label: "+"
+                    onClicked: Camera.setZoom(Math.min(100, (Camera.zoom >= 0 ? Camera.zoom : 0) + 20))
+                }
+            }
+        }
+    }
+
+    // ---- Thermal palette scale bar --------------------------------------------------------
+    Rectangle {
+        id: thermalScaleBar
+        objectName: "thermalScaleBar"
+        visible: Video.thermal || (root.camAvailable && Camera.radiometric)
+        anchors.right: parent.right
+        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.verticalCenter: parent.verticalCenter
+        width: 50
+        height: 146
+        radius: 10
+        color: Token.color_ui_glassStrong
+        border.width: 1; border.color: Token.color_ui_line
+        z: 10
+
+        readonly property var grad: (root.activePaletteObj && root.activePaletteObj.gradient.length > 0)
+                                    ? root.activePaletteObj.gradient : ["#000000", "#888888", "#FFFFFF"]
+        readonly property var th: root.camAvailable ? Camera.thermal : ({})
+
+        Column {
+            anchors.fill: parent; anchors.margins: 6; spacing: 4
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: typeof thermalScaleBar.th.max === "number" ? thermalScaleBar.th.max.toFixed(0) + "°" : "HIGH"
+                font.pixelSize: 10; font.weight: Font.Bold; color: "#FF6961"
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 12; height: parent.height - 34; radius: 4
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: thermalScaleBar.grad[thermalScaleBar.grad.length - 1] }
+                    GradientStop { position: 0.5; color: thermalScaleBar.grad[Math.floor(thermalScaleBar.grad.length / 2)] }
+                    GradientStop { position: 1.0; color: thermalScaleBar.grad[0] }
+                }
+            }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: typeof thermalScaleBar.th.min === "number" ? thermalScaleBar.th.min.toFixed(0) + "°" : "LOW"
+                font.pixelSize: 10; font.weight: Font.Bold; color: "#7DD3FC"
+            }
+        }
+    }
+
+    // ---- Dual-Stream Picture-in-Picture (PiP) card ---------------------------------------
+    Rectangle {
+        id: videoPipCard
+        objectName: "videoPipCard"
+        visible: Video.pipEnabled
+        anchors.right: parent.right
+        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        width: Math.min(240, parent.width * 0.28)
+        height: Math.round(width * 0.62)
+        radius: Token.dimension_radius_md
+        color: "#0D1117"
+        border.width: 1.5; border.color: Token.color_accent_primary
+        clip: true
+        z: 14
+        SoftShadow {}
+
+        Image {
+            anchors.fill: parent
+            visible: Video.pipHasFrame
+            source: Video.pipHasFrame ? "image://video_pip/" + Video.pipFrameSeq : ""
+            fillMode: Image.PreserveAspectCrop
+            cache: false
+            asynchronous: false
+        }
+        Text {
+            visible: !Video.pipHasFrame
+            anchors.centerIn: parent
+            text: "PiP connecting…"
+            font.pixelSize: 11; color: Token.color_text_muted
+        }
+        Rectangle {
+            anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 6
+            height: 20; width: pipLblTxt.implicitWidth + 12; radius: 4
+            color: Qt.rgba(0, 0, 0, 0.68)
+            Text { id: pipLblTxt; anchors.centerIn: parent; text: Video.pipLabel; font.pixelSize: 10; color: "#FFFFFF" }
+        }
+        Row {
+            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6
+            spacing: 4
+            TextButton { height: 20; width: 40; label: "Swap"; onClicked: Video.swapStreams() }
+            TextButton { height: 20; width: 22; label: "✕"; onClicked: Video.setPipSource("off", "") }
         }
     }
 
