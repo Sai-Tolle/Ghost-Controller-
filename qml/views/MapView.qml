@@ -38,8 +38,19 @@ GlassPanel {
                                           || Mission.hasHome
     property bool followVehicle: true
     property bool markerDragging: false        // a waypoint/fence drag must not pan the map
+    property var gotoTarget: null              // { lat: real, lon: real, alt: real } | null
     property string _tileRangeKey: ""
     onHasMapDisplayChanged: updateWorld()
+    function setGotoTarget(lat, lon, alt) {
+        gotoTarget = { lat: lat, lon: lon, alt: alt }
+        linesCanvas.repaintAll()
+    }
+    function clearGotoTarget() {
+        if (gotoTarget !== null) {
+            gotoTarget = null
+            linesCanvas.repaintAll()
+        }
+    }
 
     // ---- slippy math (fractional tile units) ------------------------------
     function lngToTileX(lng, z) { return (lng + 180.0) / 360.0 * Math.pow(2, z) }
@@ -366,10 +377,22 @@ GlassPanel {
                 ctx.stroke()
                 ctx.setLineDash([])
             }
+
+            // active Guided "Fly Here" target tether from vehicle
+            if (mapPanel.gotoTarget && mapPanel.hasVehicle) {
+                var vp = toScreen(Telemetry.telemetry.lat, Telemetry.telemetry.lon)
+                var gp = toScreen(mapPanel.gotoTarget.lat, mapPanel.gotoTarget.lon)
+                ctx.strokeStyle = "#F59E0B"
+                ctx.lineWidth = 2
+                ctx.setLineDash([5, 4])
+                ctx.beginPath(); ctx.moveTo(vp.x, vp.y); ctx.lineTo(gp.x, gp.y); ctx.stroke()
+                ctx.setLineDash([])
+            }
         }
         Connections {
             target: Telemetry
             function onPositionTrackChanged() { linesCanvas.repaintAll() }
+            function onTelemetryChanged() { if (mapPanel.gotoTarget) linesCanvas.repaintAll() }
         }
         Connections {
             target: Mission
@@ -403,6 +426,41 @@ GlassPanel {
             font.pixelSize: Token.typography_size_sm
             font.weight: Token.typography_weight_bold
             color: "#1C1C1E"
+        }
+    }
+
+    // ---- active Guided "Fly Here" target marker ---------------------------------
+    Item {
+        id: gotoMarker
+        objectName: "gotoMarker"
+        readonly property var gt: mapPanel.gotoTarget
+        visible: mapPanel.hasMapDisplay && gt !== null
+        z: 4
+        x: gt ? mapPanel.toScreen(gt.lat, gt.lon).x : 0
+        y: gt ? mapPanel.toScreen(gt.lat, gt.lon).y : 0
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 22; height: 22; radius: 11
+            color: Qt.rgba(245 / 255, 158 / 255, 11 / 255, 0.22)
+            border.width: 2; border.color: "#F59E0B"
+        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 7; height: 7; radius: 3.5
+            color: "#F59E0B"
+        }
+        Rectangle {
+            x: 14; y: -11
+            width: goLbl.implicitWidth + 12; height: 20; radius: 5
+            color: Qt.rgba(0, 0, 0, 0.78)
+            border.width: 1; border.color: "#F59E0B"
+            Text {
+                id: goLbl
+                anchors.centerIn: parent
+                text: gotoMarker.gt ? ("GO @ " + Number(gotoMarker.gt.alt).toFixed(0) + " m") : ""
+                font.pixelSize: 10; font.weight: Font.Bold; color: "#FBBF24"
+            }
         }
     }
 

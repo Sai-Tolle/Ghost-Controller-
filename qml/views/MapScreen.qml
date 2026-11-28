@@ -16,6 +16,7 @@ Item {
     readonly property real topInset: Token.dimension_hud_topBarHeight
     property bool plannerMode: false
     property bool gotoArmed: false
+    property bool _sawGuidedGoto: false
     readonly property bool canLocalRadar: root.tm.connected
                                           && root.tm.local_x !== null && root.tm.local_x !== undefined
                                           && root.tm.local_y !== null && root.tm.local_y !== undefined
@@ -26,6 +27,7 @@ Item {
         if (plannerMode) {
             gotoArmed = false
             uploadPanel.visible = false
+            map.clearGotoTarget()
         }
     }
 
@@ -46,8 +48,11 @@ Item {
             }
             if (!root.gotoArmed) return
             root.gotoArmed = false
+            var curM = String(root.tm.mode || "")
+            root._sawGuidedGoto = (curM === "GUIDED" || curM === "GUIDED_NOGPS")
             var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
                       ? root.tm.altitude : Vehicle.takeoffAltitude
+            map.setGotoTarget(lat, lon, alt)
             Vehicle.gotoGlobal(lat, lon, alt)
         }
         onFencePointClicked: function(index) {
@@ -78,6 +83,8 @@ Item {
         onLocalClicked: function(northM, eastM) {
             if (!root.gotoArmed) return
             root.gotoArmed = false
+            var curM = String(root.tm.mode || "")
+            root._sawGuidedGoto = (curM === "GUIDED" || curM === "GUIDED_NOGPS")
             var alt = (root.tm.altitude !== undefined && root.tm.altitude > 1.5)
                       ? root.tm.altitude : Vehicle.takeoffAltitude
             localRadar.setTarget(northM, eastM, alt)
@@ -88,7 +95,17 @@ Item {
     Connections {
         target: Telemetry
         function onTelemetryChanged() {
-            if (!root.tm.armed && localRadar.activeTarget !== null) {
+            var m = String(root.tm.mode || "")
+            if (m === "GUIDED" || m === "GUIDED_NOGPS") {
+                root._sawGuidedGoto = true
+            } else if (root._sawGuidedGoto && m !== "") {
+                root._sawGuidedGoto = false
+                map.clearGotoTarget()
+                localRadar.clearTarget()
+            }
+            if (!root.tm.armed) {
+                root._sawGuidedGoto = false
+                map.clearGotoTarget()
                 localRadar.clearTarget()
             }
         }

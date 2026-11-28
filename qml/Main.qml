@@ -89,7 +89,6 @@ ApplicationWindow {
         height: Token.dimension_hud_topBarHeight
         visible: root.viewMode !== "planner" && root.viewMode !== "params"
         z: 20
-        onOpenPlanner: root.setView("planner")
         onOpenVideo: root.videoOpen = true
         onOpenParams: {
             var useDocked = ((typeof Touch !== "undefined") && Touch !== null && (Touch.touchMode || Touch.singleWindow))

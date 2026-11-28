@@ -165,7 +165,34 @@ def test_unified_map_planner_shell() -> None:
             _check(abs(float(map_view.property("centerLat")) - 12.9716) < 1e-6 and int(map_view.property("zoom")) == 16,
                    "Map pan & zoom preserved returning to Map Viewer")
 
-            # 4) Escape steps cleanly planner -> map -> flight
+            # 4) Global Guided "Fly Here" renders gotoMarker cleanly on MapView
+            tm.ingest_frame({
+                "connected": True, "armed": True, "mode": "GUIDED", "gps_fix": 3,
+                "lat": 12.9716, "lon": 77.5946, "altitude": 15.0,
+            })
+            app.processEvents()
+            goto_marker = _find_obj(root, "gotoMarker")
+            _check(goto_marker is not None and not goto_marker.property("visible"),
+                   "gotoMarker initially hidden before tapping Fly Here")
+            map_screen.setProperty("gotoArmed", True)
+            app.processEvents()
+            map_view.mapClicked.emit(12.9722, 77.5952)
+            app.processEvents()
+            _check(goto_marker.property("visible") is True and map_view.property("gotoTarget") is not None,
+                   "gotoMarker becomes visible on MapView after Fly Here tap")
+            _check(not map_screen.property("gotoArmed"), "gotoArmed disarms after Fly Here tap")
+            tm.ingest_frame({
+                "connected": True, "armed": True, "mode": "LOITER", "gps_fix": 3,
+                "lat": 12.9718, "lon": 77.5948, "altitude": 15.0,
+            })
+            app.processEvents()
+            _check(not goto_marker.property("visible"), "gotoMarker clears when leaving GUIDED mode")
+
+            # Verify Mission Planner is removed from TopBar dropdown menu
+            _check(_find_obj(root, "menu_planner") is None, "TopBar dropdown no longer contains Mission Planner")
+            _check(_find_obj(root, "menu_params") is not None, "TopBar dropdown retains Parameters")
+
+            # 5) Escape steps cleanly planner -> map -> flight
             root.setProperty("viewMode", "planner")
             app.processEvents()
             _check(map_screen.property("plannerMode") is True, "viewMode='planner' enables plannerMode")
@@ -177,7 +204,7 @@ def test_unified_map_planner_shell() -> None:
             app.processEvents()
             _check(root.property("viewMode") == "flight", "Second Escape returns map -> flight")
 
-            # 5) 800x480 Pi-5 edge screen layout fit
+            # 6) 800x480 Pi-5 edge screen layout fit
             root.setProperty("width", 800)
             root.setProperty("height", 480)
             root.setProperty("viewMode", "planner")

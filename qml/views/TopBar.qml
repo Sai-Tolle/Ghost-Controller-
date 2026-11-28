@@ -12,7 +12,6 @@ Rectangle {
     readonly property var tm: Telemetry.telemetry
     readonly property bool linked: tm.connected
     readonly property bool sim: Telemetry.source === "simulated"
-    signal openPlanner()
     signal openVideo()
     signal openParams()
     signal openLink()
@@ -127,8 +126,7 @@ Rectangle {
                 }
                 contentItem: Column {
                     Repeater {
-                        model: [{ text: "Mission Planner", act: "planner", icon: "map" },
-                                { text: "Parameters", act: "params", icon: "gear" },
+                        model: [{ text: "Parameters", act: "params", icon: "gear" },
                                 { text: "Connection", act: "link", icon: "link" },
                                 { text: "Video Source", act: "video", icon: "video" }]
                         delegate: Item {
@@ -162,8 +160,7 @@ Rectangle {
                                 onTapped: {
                                     menu.close()
                                     var a = mi.modelData.act
-                                    if (a === "planner") root.openPlanner()
-                                    else if (a === "params") root.openParams()
+                                    if (a === "params") root.openParams()
                                     else if (a === "link") root.openLink()
                                     else root.openVideo()
                                 }
