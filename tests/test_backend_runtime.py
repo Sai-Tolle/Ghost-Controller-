@@ -69,6 +69,12 @@ def main() -> int:
 
     def feeder() -> None:
         seq = 0
+        # Sensor health bits: gyro + accel + mag healthy (GPS optional for STABILIZE)
+        SENSOR_PRESENT = (
+            mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_GYRO
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_ACCEL
+            | mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_MAG
+        )
         while not stop.is_set():
             armed = (seq % 10) >= 7
             feeder_conn.mav.heartbeat_send(
@@ -77,6 +83,17 @@ def main() -> int:
                 0x80 if armed else 0x04,   # base_mode: armed flag / custom mode enabled
                 0,                          # custom_mode: 0 = STABILIZE (ArduCopter)
                 mavutil.mavlink.MAV_STATE_ACTIVE if armed else mavutil.mavlink.MAV_STATE_STANDBY,
+            )
+            # Emit SYS_STATUS with healthy sensors so preflight can_arm passes.
+            feeder_conn.mav.sys_status_send(
+                SENSOR_PRESENT,   # onboard_control_sensors_present
+                SENSOR_PRESENT,   # onboard_control_sensors_enabled
+                SENSOR_PRESENT,   # onboard_control_sensors_health
+                500,              # load (5 %)
+                12600,            # voltage_battery (mV)
+                -1,               # current_battery (cA, -1 = unknown)
+                80,               # battery_remaining (%)
+                0, 0, 0, 0, 0, 0,
             )
             seq += 1
             time.sleep(0.25)
@@ -121,7 +138,7 @@ def main() -> int:
           "ARM" in results and "DISARM" in results,
           f"results={results}")
     check("ARM ACKed by autopilot path",
-          results.get("ARM") == {"status": "Armed"}, f"got {results.get('ARM')}")
+          results.get("ARM", {}).get("status") == "Armed", f"got {results.get('ARM')}")
 
     runtime.stop()
     stop.set()

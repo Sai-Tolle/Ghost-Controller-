@@ -111,8 +111,17 @@ class HealthWorker:
                     self.health["last_message"] = text
 
                     # Only serious statustext counts as a failsafe (severity
-                    # 0-4). Info lines such as "Failsafe disabled" must not.
-                    if msg.severity <= 4 and "fail" in text.lower():
+                    # 0-4). Info lines such as "Failsafe disabled" and
+                    # pre-arm "Preflight Fail:" warnings must not latch an
+                    # active failsafe that blocks takeoff after arming.
+                    low = text.lower()
+                    is_failsafe = (
+                        "failsafe" in low
+                        and "disabled" not in low
+                        and "cleared" not in low
+                    )
+                    is_critical_fail = msg.severity <= 2 and "fail" in low
+                    if msg.severity <= 4 and (is_failsafe or is_critical_fail):
                         self._trigger_failsafe(text.upper(), now)
 
             # PUBLISH

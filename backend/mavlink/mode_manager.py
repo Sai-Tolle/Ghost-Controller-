@@ -60,9 +60,11 @@ _CANONICAL_UI_META: dict[str, tuple[str, str]] = {
     "FOLLOW_ME":   ("AUTO",     "info"),
     "PRECLAND":    ("AUTO",     "warn"),
     "AUTO_READY":  ("AUTO",     "warn"),
+    "PERSON_TRACK": ("VISION",  "lime"),
+    "DEPTH_EXPLORE": ("VISION", "info"),
     "OFFBOARD":    ("ADVANCED", "info"),
 }
-_GROUP_ORDER = ("MANUAL", "ASSISTED", "AUTO", "ADVANCED", "CUSTOM")
+_GROUP_ORDER = ("MANUAL", "ASSISTED", "AUTO", "VISION", "ADVANCED", "CUSTOM")
 
 
 def _text(value) -> str:
@@ -298,13 +300,20 @@ class ModeRegistry:
             should_publish = False
             with self._lock:
                 if num > 0:
+                    if num != self._number_modes:
+                        stale = [k for k in self._by_index if k > num]
+                        for k in stale:
+                            self._by_index.pop(k, None)
                     self._number_modes = num
                 self._by_index[idx] = entry
-                self._by_custom[entry["custom_mode"]] = entry
-                self._by_name[entry["id"]] = entry
-                if entry["label"]:
-                    self._by_name[entry["label"]] = entry
-                    self._by_name[entry["label"].upper()] = entry
+                self._by_custom = {e["custom_mode"]: e for e in self._by_index.values()}
+                new_by_name: dict[str, dict] = {}
+                for e in self._by_index.values():
+                    new_by_name[e["id"]] = e
+                    if e["label"]:
+                        new_by_name[e["label"]] = e
+                        new_by_name[e["label"].upper()] = e
+                self._by_name = new_by_name
                 self._last_rx = time.monotonic()
                 if self._number_modes > 0 and len(self._by_index) >= self._number_modes:
                     should_publish = True
@@ -316,7 +325,10 @@ class ModeRegistry:
             seq = int(getattr(msg, "seq", 0) or 0)
             changed = False
             with self._lock:
-                if self._monitor_seq is not None and seq != self._monitor_seq:
+                if self._monitor_seq is None:
+                    if seq > 0 and self._number_modes > 0:
+                        changed = True
+                elif seq != self._monitor_seq:
                     changed = True
                 self._monitor_seq = seq
             if changed:

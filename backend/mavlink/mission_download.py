@@ -106,8 +106,10 @@ class MissionDownloader:
                 if not master:
                     return {"error": "Connection lost during download"}
 
-                # Remove stale items
-                self.item_queue = [m for m in self.item_queue if m.seq != i]
+                # Remove items for earlier seqs that arrived out-of-order
+                # (keep items for the current seq `i` and later seqs, so we
+                # don't discard a just-arrived message before reading it).
+                self.item_queue = [m for m in self.item_queue if m.seq >= i]
 
                 self.mav_conn.send_mavlink(
                     "mission_request_int_send",

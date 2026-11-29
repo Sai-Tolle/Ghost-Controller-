@@ -1,4 +1,3 @@
-import asyncio
 import json
 
 
@@ -24,8 +23,16 @@ class EventBus:
         except Exception as e:  # noqa: BLE001 — websocket broadcast must not crash bus
             print("EventBus error:", e)
 
+    def _schedule_publish(self, loop, event: dict) -> None:
+        if loop.is_running() and not loop.is_closed():
+            loop.create_task(self.publish(event))
+
     def publish_sync(self, event: dict):
         # schedule on main loop without blocking dispatcher thread
-        if self._loop and self._loop.is_running():
-            asyncio.run_coroutine_threadsafe(self.publish(event), self._loop)
+        loop = self._loop
+        if loop and loop.is_running() and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._schedule_publish, loop, event)
+            except RuntimeError:
+                pass
         

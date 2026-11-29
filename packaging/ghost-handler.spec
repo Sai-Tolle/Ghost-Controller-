@@ -5,7 +5,9 @@
 #
 # The backend is VENDORED inside this repository (backend/mavlink), so the
 # bundle ships it like any other package — no external checkout needed.
-# The desktop build contains NO AI / vision modules.
+# On Linux, if ros_ws/install + ros_ws/models are built, bundle them too so
+# offboard vision modes work out of the box on ROS 2 Humble machines.
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,11 +27,36 @@ def _backend_datas():
     return out
 
 
+def _ros_ws_datas():
+    if WINDOWS:
+        return []
+    out = []
+    for sub in ("install", "models"):
+        root = APP_ROOT / "ros_ws" / sub
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
+            out.append((str(path), str(path.parent.relative_to(APP_ROOT))))
+    return out
+
+
+def _ros_ws_binaries():
+    if WINDOWS:
+        return []
+    bins = []
+    agent = shutil.which("MicroXRCEAgent")
+    if agent:
+        bins.append((agent, "."))
+    return bins
+
+
 a = Analysis(
     [str(APP_ROOT / "main.py")],
     pathex=[str(APP_ROOT)],
-    binaries=[],
-    datas=_backend_datas() + [
+    binaries=_ros_ws_binaries(),
+    datas=_backend_datas() + _ros_ws_datas() + [
         (str(APP_ROOT / "qml"), "qml"),
         (str(APP_ROOT / "design"), "design"),
         (str(APP_ROOT / "assets"), "assets"),

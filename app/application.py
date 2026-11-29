@@ -169,8 +169,10 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     params = ParamController(runtime)
     from app.bridge.camera import CameraController
     from app.bridge.touch import TouchController
+    from app.bridge.vision import VisionController
     camera = CameraController(runtime)
     touch = TouchController(app)
+    vision = VisionController(video=video, vehicle=vehicle, telemetry=telemetry)
     engine.rootContext().setContextProperty("AppInfo", app_info)
     engine.rootContext().setContextProperty("Telemetry", telemetry)
     engine.rootContext().setContextProperty("Vehicle", vehicle)
@@ -184,6 +186,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     engine.rootContext().setContextProperty("Params", params)
     engine.rootContext().setContextProperty("Camera", camera)
     engine.rootContext().setContextProperty("Touch", touch)
+    engine.rootContext().setContextProperty("Vision", vision)
     # NOTE: no image://map provider any more — tiles load as file:// URLs
     # (MapBridge.tileUrl). A Python image provider runs on Qt's pixmap-reader
     # thread and could deadlock against Python on the GUI thread.
@@ -218,6 +221,8 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
         return 1
 
     telemetry.start()
+    if not smoke and runtime is not None and os.environ.get("GH_VISION_AUTOSTART", "1") != "0":
+        vision.scheduleAutoStart(delay_ms=2000)
 
     if driver is not None:
         driver(engine.rootObjects()[0], app, {
@@ -271,5 +276,6 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     # Destroy the QML engine while the controllers are still alive, so QML
     # bindings never re-evaluate against released Python objects at shutdown.
     del engine
+    vision.shutdown()
     video.shutdown()
     return rc

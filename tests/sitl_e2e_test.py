@@ -130,18 +130,25 @@ class Sitl:
 
     def start(self) -> None:
         # This PX4 version resolves PX4_GZ_WORLD by NAME inside its worlds
-        # dir (absolute paths get prefixed+ suffixed). Copy our world in —
-        # idempotent; removed again by --cleanup.
-        PX4_WORLDS_DIR.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(WORLD, PX4_WORLDS_DIR / f"{WORLD_NAME}.sdf")
+        # dir (absolute paths get prefixed+ suffixed). Copy our world in if
+        # present; otherwise fall back to PX4's built-in "default" world.
+        world_name = WORLD_NAME
+        if WORLD.exists():
+            PX4_WORLDS_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(WORLD, PX4_WORLDS_DIR / f"{WORLD_NAME}.sdf")
+        else:
+            world_name = "default"
+        rootfs = PX4_DIR / "build" / "px4_sitl_default" / "rootfs"
+        px4_bin = PX4_DIR / "build" / "px4_sitl_default" / "bin" / "px4"
         env = dict(os.environ)
-        env["PX4_GZ_WORLD"] = WORLD_NAME
+        env["PX4_SIM_MODEL"] = "gz_gcs_cam"
+        env["PX4_GZ_WORLD"] = world_name
         env["HEADLESS"] = "1"                     # no gz GUI client
         env["PX4_GZ_SIM_GUI"] = "0"
         self._log_fh = open(self.log_path, "w")
         self.proc = subprocess.Popen(
-            ["make", "px4_sitl", "gz_gcs_cam"],
-            cwd=str(PX4_DIR), env=env,
+            [str(px4_bin)],
+            cwd=str(rootfs), env=env,
             stdout=self._log_fh, stderr=subprocess.STDOUT,
             preexec_fn=os.setsid,                 # own group → clean kill
         )

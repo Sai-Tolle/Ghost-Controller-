@@ -273,6 +273,11 @@ class BackendRuntime:
 
             loop.run_until_complete(_start_tasks())
             loop.run_forever()
+            pending = asyncio.all_tasks(loop)
+            if pending:
+                for task in pending:
+                    task.cancel()
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             loop.close()
 
         # NOTE: telemetry_worker signature gains `out_queue` via keyword —
@@ -298,9 +303,13 @@ class BackendRuntime:
             self.mav_conn._close_candidate()
         except OSError as exc:  # connection teardown may raise I/O errors — safe to ignore
             print(f"[backend] stop: close error (ignored): {exc}")
+        self.event_bus.set_loop(None)
         loop = self._loop
-        if loop is not None and loop.is_running():
-            loop.call_soon_threadsafe(loop.stop)
+        if loop is not None and loop.is_running() and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except RuntimeError:
+                pass
 
     # ------------------------------------------------------------------
     # command submission — the same queue the web REST API feeds

@@ -274,6 +274,48 @@ Rectangle {
         GpsIndicator { anchors.verticalCenter: parent.verticalCenter }
 
         BatteryIndicator { anchors.verticalCenter: parent.verticalCenter }
+
+        Rectangle {
+            objectName: "visionTopPill"
+            visible: typeof Vision !== "undefined" && Vision !== null
+            anchors.verticalCenter: parent.verticalCenter
+            height: 26; width: vTopRow.implicitWidth + 18; radius: 13
+            readonly property string vm: (typeof Vision !== "undefined" && Vision !== null) ? Vision.visionMode : "off"
+            readonly property bool eng: (typeof Vision !== "undefined" && Vision !== null) && Vision.engaged
+            color: vm === "off" ? Token.color_ui_fill
+                 : eng ? Qt.alpha(Token.color_status_ok, 0.22) : Qt.alpha(Token.color_accent_primary, 0.18)
+            border.width: 1
+            border.color: vm === "off" ? Token.color_ui_line : (eng ? Token.color_status_ok : Token.color_accent_primary)
+            Row {
+                id: vTopRow
+                anchors.centerIn: parent
+                spacing: 6
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 7; height: 7; radius: 3.5
+                    color: parent.parent.vm === "off" ? Token.color_text_muted
+                         : parent.parent.eng ? Token.color_status_ok : Token.color_accent_primary
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: parent.parent.vm === "person_track" ? (parent.parent.eng ? "Track ON" : "Track")
+                        : parent.parent.vm === "depth" ? (parent.parent.eng ? "Depth ON" : "Depth")
+                        : "Vision Off"
+                    font.pixelSize: 11; font.weight: Font.DemiBold
+                    color: Token.color_ui_text
+                }
+            }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler {
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: {
+                    if (typeof Vision === "undefined" || Vision === null) return
+                    var nxt = Vision.visionMode === "off" ? "person_track"
+                            : Vision.visionMode === "person_track" ? "depth" : "off"
+                    Vision.setVisionMode(nxt)
+                }
+            }
+        }
     }
 
     // ---- right cluster ----------------------------------------------------------------

@@ -42,7 +42,17 @@ def can_arm(ctx: CommandContext, preflight) -> tuple[bool, str]:
     result = preflight.run_preflight()
 
     if not result["can_arm"]:
-        return False, result
+        # Summarise the first failed check as a human-readable string so the
+        # return type is consistent with all other rule functions (str, not
+        # dict).  The full preflight dict is still published on the event bus
+        # by the guard's validate() method under the "preflight_details" key.
+        checks = result.get("checks") or []
+        first_fail = next(
+            (c for c in checks if c.get("status") == "FAIL"),
+            None,
+        )
+        reason_str = (first_fail or {}).get("reason") or "PREFLIGHT_FAILED"
+        return False, reason_str
 
     return True, "OK"
 
@@ -91,12 +101,15 @@ class CommandGuard:
         self.event_bus = event_bus
         self.preflight = preflight
 
-        # Rules
+        # Rules — SET_MODE is intentionally unguarded (always allowed when
+        # connected); the command_worker routes it directly to CommandHandler
+        # so it never needs preflight or cooldown checks.
         self.rules = {
             CommandType.ARM: can_arm,
             CommandType.DISARM: can_disarm,
             CommandType.TAKEOFF: can_takeoff,
             CommandType.LAND: can_land,
+            CommandType.SET_MODE: lambda _ctx: (True, "OK"),
         }
 
         # Cooldown system
@@ -185,6 +198,9 @@ class CommandGuard:
             allowed, reason = rule(ctx)
 
         if not allowed:
+            # `reason` is now always a str (can_arm was fixed to return str).
+            # Publish a single rejection event with structured context so the
+            # UI gets everything it needs in one message.
             await self.event_bus.publish({
                 "type": "command_rejected",
                 "timestamp": now,
@@ -198,24 +214,6 @@ class CommandGuard:
                 }
             })
 
-            if isinstance(reason, dict):
-                await self.event_bus.publish({
-                    "type": "command_rejected",
-                    "timestamp": now,
-                    "command": command.value,
-                    "reason": "PREFLIGHT_FAILED",
-                    "details": reason
-                })
-
-                return False, {
-                    "reason": "PREFLIGHT_FAILED",
-                    "details": reason
-                }
-
-            # A rule that says "no" with a plain string reason (NOT_ARMED,
-            # DISARM_BLOCKED_IN_AIR, ALREADY_AIRBORNE, ALREADY_LANDED, ...)
-            # used to fall through to the UPDATE STATE block below and return
-            # (True, "OK"): the event was logged but the command was ALLOWED.
             return False, reason
 
 

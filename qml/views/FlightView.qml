@@ -122,6 +122,14 @@ Item {
         visible: root.link
     }
 
+    VisionOverlay {
+        id: visionOverlay
+        anchors.fill: parent
+        topInset: root.topInset
+        link: root.link
+        onOpenFull3DMap: root.openMap()
+    }
+
     PitchLadder {
         anchors.centerIn: parent
         pitch: root.tm.pitch
@@ -256,10 +264,18 @@ Item {
                 onClicked: root.tm.armed ? Vehicle.disarm() : Vehicle.arm()
             }
             HudCmdButton {
+                objectName: "takeoffBtn"
                 Layout.fillWidth: true; Layout.preferredHeight: 40
                 label: "Takeoff"
                 sublabel: Vehicle.takeoffAltitude.toFixed(0) + " m"
-                onClicked: Vehicle.takeoff(Vehicle.takeoffAltitude)
+                onClicked: {
+                    if (takeoffPopover.opened) {
+                        takeoffPopover.close()
+                    } else {
+                        nudgePad.visible = false
+                        takeoffPopover.open()
+                    }
+                }
             }
             HudCmdButton {
                 Layout.fillWidth: true; Layout.preferredHeight: 40
@@ -290,7 +306,10 @@ Item {
             visible: root.link && root.tm.armed
             width: parent.width
             label: nudgePad.visible ? "Hide Guided Move" : "Guided Move (Nudge) ›"
-            onClicked: nudgePad.visible = !nudgePad.visible
+            onClicked: {
+                takeoffPopover.close()
+                nudgePad.visible = !nudgePad.visible
+            }
         }
         HudCmdButton {
             width: parent.width
@@ -305,6 +324,15 @@ Item {
             sublabel: "Double-click"
             tone: "danger"
             onDoubleClicked: Vehicle.kill()
+        }
+    }
+
+    TakeoffPopover {
+        id: takeoffPopover
+        x: 292
+        y: Math.max(16, root.height - height - 16)
+        onTakeoffRequested: function(altMetres) {
+            Vehicle.takeoff(altMetres)
         }
     }
 

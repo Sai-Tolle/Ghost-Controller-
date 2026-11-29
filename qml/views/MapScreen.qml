@@ -21,7 +21,9 @@ Item {
                                           && root.tm.local_x !== null && root.tm.local_x !== undefined
                                           && root.tm.local_y !== null && root.tm.local_y !== undefined
     property bool preferLocalRadar: false
-    readonly property bool localPlotActive: !root.plannerMode && canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
+    property bool prefer3DMap: typeof Vision !== "undefined" && Vision !== null && Vision.visionMode === "depth"
+    readonly property bool threeDActive: !root.plannerMode && prefer3DMap
+    readonly property bool localPlotActive: !root.plannerMode && !root.threeDActive && canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
 
     onPlannerModeChanged: {
         if (plannerMode) {
@@ -34,7 +36,7 @@ Item {
     MapView {
         id: map
         anchors.fill: parent
-        visible: !root.localPlotActive
+        visible: !root.localPlotActive && !root.threeDActive
         plannerMode: root.plannerMode
         addWaypointArmed: root.plannerMode && plannerChrome.tool === "waypoint"
         addFenceArmed: root.plannerMode && plannerChrome.tool === "fence"
@@ -90,6 +92,15 @@ Item {
             localRadar.setTarget(northM, eastM, alt)
             Vehicle.gotoLocal(northM, eastM, alt)
         }
+    }
+
+    PointCloudCanvas {
+        id: depthCloud3d
+        objectName: "depthCloud3dView"
+        anchors.fill: parent
+        visible: root.threeDActive
+        compactMode: false
+        z: 3
     }
 
     Connections {
@@ -228,6 +239,28 @@ Item {
         anchors.right: parent.right; anchors.rightMargin: 12
         spacing: 8
         z: 5
+        Rectangle {
+            objectName: "depth3dToggle"
+            visible: typeof Vision !== "undefined" && Vision !== null
+            width: depth3dRow.implicitWidth + 24; height: 36; radius: 18
+            color: root.prefer3DMap ? Token.color_accent_primary
+                 : depth3dHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
+            border.width: 1
+            border.color: root.prefer3DMap ? Token.color_accent_primary : Token.color_ui_line
+            Row {
+                id: depth3dRow
+                anchors.centerIn: parent
+                spacing: 6
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.prefer3DMap ? "Exit 3D Map" : "3D Depth Map"
+                    font.pixelSize: 13; font.weight: Font.Medium
+                    color: root.prefer3DMap ? "#FFFFFF" : Token.color_ui_text
+                }
+            }
+            HoverHandler { id: depth3dHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.prefer3DMap = !root.prefer3DMap }
+        }
         Rectangle {
             objectName: "localModeToggle"
             visible: root.canLocalRadar && map.hasMapDisplay

@@ -104,12 +104,16 @@ class FenceDownloader:
             retries = 0
 
             while item is None and retries < 3:
-                item = self._wait_for(self._item_queue, timeout=3.0)
+                candidate = self._wait_for(self._item_queue, timeout=3.0)
 
-                if item is not None and item.seq != seq:
-                    # Wrong seq put back and keep waiting
-                    self._item_queue.insert(0, item)
-                    item = None
+                if candidate is not None and candidate.seq != seq:
+                    # Wrong seq — park it at the END so the next iteration can
+                    # pick it up, and don't re-create a hot loop by inserting
+                    # at index 0 (which _wait_for pops immediately again).
+                    self._item_queue.append(candidate)
+                    candidate = None
+
+                item = candidate
 
                 if item is None:
                     retries += 1

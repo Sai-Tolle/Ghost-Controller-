@@ -40,6 +40,11 @@ fi
 echo "== regenerate tokens =="
 "$PY" tools/gen_tokens.py
 
+if [ -d "ros_ws/src" ] && [ -f "/opt/ros/humble/setup.bash" ] && [ ! -f "ros_ws/install/local_setup.bash" ]; then
+    echo "== build vendored ros_ws =="
+    bash -c 'source /opt/ros/humble/setup.bash && cd ros_ws && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release'
+fi
+
 echo "== smoke test (headless) =="
 "$PY" tests/smoke_test.py
 

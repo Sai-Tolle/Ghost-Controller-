@@ -17,3 +17,6 @@ backend/gcs.env
 # Local tooling
 .claude/
 launch-ghost.sh
+ros_ws/build/
+ros_ws/install/
+ros_ws/log/
