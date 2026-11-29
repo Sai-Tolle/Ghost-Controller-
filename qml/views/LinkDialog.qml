@@ -180,7 +180,7 @@ Popup {
             spacing: 8
             Row {
                 spacing: 10
-                FormField { id: serialPort; title: "Port"; fieldWidth: 250; placeholder: "/dev/ttyACM0" }
+                FormField { id: serialPort; title: "Port"; fieldWidth: 250; placeholder: "" }
                 FormField { id: baud; title: "Baud"; fieldWidth: 90 }
             }
             Flow {
@@ -203,12 +203,6 @@ Popup {
             Column {
                 width: parent.width
                 spacing: 4
-                Text {
-                    visible: Link.serialPorts.length === 0
-                    text: "No serial devices found"
-                    width: parent.width; wrapMode: Text.WordWrap
-                    font.pixelSize: 11; color: Token.color_text_muted
-                }
                 Repeater {
                     model: Link.serialPorts
                     delegate: Rectangle {
