@@ -265,17 +265,7 @@ Rectangle {
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.top: parent.top; anchors.margins: 8
                 spacing: 6
-                Row {
-                    width: parent.width; spacing: 6
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: "Dual Stream (PiP)"; font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_textDim }
-                    Item { width: parent.width - 170; height: 1 }
-                    TextButton {
-                        objectName: "pipSwapBtn"
-                        visible: Video.pipEnabled
-                        height: 22; width: 54; label: "Swap"
-                        onClicked: { Video.swapStreams(); root.showFeedback("Swapped primary & PiP streams", true) }
-                    }
-                }
+                Text { text: "Dual Stream (PiP)"; font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_textDim }
                 Flow {
                     width: parent.width; spacing: 4
                     Repeater {

@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 
@@ -143,6 +143,8 @@ def main() -> int:
     assert not ov_comp.isError(), f"VisionOverlay QML errors: {ov_comp.errors()}"
     ov_obj = ov_comp.create()
     assert ov_obj is not None
+    ov_obj.setProperty("width", 1280)
+    ov_obj.setProperty("height", 720)
 
     pc_comp = QQmlComponent(engine, str((ROOT / "qml" / "components" / "PointCloudCanvas.qml").resolve()))
     assert not pc_comp.isError(), f"PointCloudCanvas QML errors: {pc_comp.errors()}"
@@ -163,6 +165,15 @@ def main() -> int:
 
             vision.setVisionMode("person_track")
             assert video.sourceLabel == "test", f"person_track unexpectedly replaced live feed: {video.sourceLabel}"
+            app.processEvents()
+            st_lbl = ov_obj.findChild(QObject, "personStateText")
+            un_btn = ov_obj.findChild(QObject, "personUnlockBtn")
+            assert st_lbl is not None and un_btn is not None, "Missing personStateText / personUnlockBtn"
+            st_lbl.setProperty("text", "State: NO_VIDEO_HOVER · Dets: 0")
+            app.processEvents()
+            assert float(st_lbl.property("x")) + float(st_lbl.property("width")) <= float(un_btn.property("x")) + 0.5, (
+                f"personStateText overlaps Unlock button: {st_lbl.property('x')}+{st_lbl.property('width')} > {un_btn.property('x')}"
+            )
             vision.setEngaged(True)
             vision.sendPersonClick(0.5, 0.5)
             vision.sendPersonBox(0.35, 0.25, 0.65, 0.75)

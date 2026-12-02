@@ -266,7 +266,7 @@ Item {
         anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
         anchors.bottom: parent.bottom
         anchors.bottomMargin: (typeof Video !== "undefined" && Video !== null && Video.pipEnabled) ? 186 : 16
-        width: root.vMode === "depth" ? 300 : 244
+        width: root.vMode === "depth" ? 300 : 268
         height: cardCol.implicitHeight + 24
         radius: Token.dimension_radius_xl
         color: Token.color_ui_glassStrong
@@ -331,15 +331,10 @@ Item {
                 }
                 TextButton {
                     visible: root.hasVision && !Vision.connected
+                    Layout.preferredHeight: 34; Layout.preferredWidth: 70
                     height: 34; width: 70
                     label: "Launch"
                     onClicked: Vision.launchStack(root.vMode, "gz", root.vMode === "depth" ? 1.5 : 2.0)
-                }
-                TextButton {
-                    visible: root.hasVision && Vision.connected
-                    height: 34; width: 58
-                    label: "Feed"
-                    onClicked: Vision.connectVisionVideo(root.vMode === "depth")
                 }
             }
 
@@ -355,11 +350,16 @@ Item {
                 RowLayout {
                     width: parent.width; spacing: 6
                     Text {
+                        objectName: "personStateText"
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        elide: Text.ElideRight
                         text: "State: " + (root.pSt.state || "IDLE") + " · Dets: " + (root.pSt.detections || 0)
                         font.pixelSize: 11; font.weight: Font.Medium; color: Token.color_ui_text
                     }
                     TextButton {
+                        objectName: "personUnlockBtn"
+                        Layout.preferredHeight: 26; Layout.preferredWidth: 64
                         height: 26; width: 64; label: "Unlock"
                         onClicked: if (root.hasVision) Vision.sendPersonUnlock()
                     }
@@ -426,10 +426,12 @@ Item {
                         onClicked: if (root.hasVision) Vision.saveDepthMap("")
                     }
                     TextButton {
+                        Layout.preferredHeight: 30; Layout.preferredWidth: 62
                         height: 30; width: 62; label: "3D View"
                         onClicked: root.openFull3DMap()
                     }
                     TextButton {
+                        Layout.preferredHeight: 30; Layout.preferredWidth: 48
                         height: 30; width: 48; label: "Clear"
                         onClicked: if (root.hasVision) Vision.clearDepthMap()
                     }

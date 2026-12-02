@@ -724,17 +724,30 @@ Item {
             text: "PiP connecting…"
             font.pixelSize: 11; color: Token.color_text_muted
         }
-        Rectangle {
-            anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 6
-            height: 20; width: pipLblTxt.implicitWidth + 12; radius: 4
-            color: Qt.rgba(0, 0, 0, 0.68)
-            Text { id: pipLblTxt; anchors.centerIn: parent; text: Video.pipLabel; font.pixelSize: 10; color: "#FFFFFF" }
-        }
-        Row {
+        TextButton {
+            id: pipCloseBtn
+            objectName: "pipCloseBtn"
             anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 6
-            spacing: 4
-            TextButton { height: 20; width: 40; label: "Swap"; onClicked: Video.swapStreams() }
-            TextButton { height: 20; width: 22; label: "✕"; onClicked: Video.setPipSource("off", "") }
+            height: 20; width: 22; label: "✕"
+            onClicked: Video.setPipSource("off", "")
+        }
+        Rectangle {
+            id: pipLabelPill
+            objectName: "pipLabelPill"
+            anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 6
+            height: 20
+            width: Math.min(pipLblTxt.implicitWidth + 12, Math.max(40, parent.width - pipCloseBtn.width - 18))
+            radius: 4
+            color: Qt.rgba(0, 0, 0, 0.68)
+            Text {
+                id: pipLblTxt
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.leftMargin: 6; anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                text: Video.pipLabel
+                font.pixelSize: 10; color: "#FFFFFF"
+            }
         }
     }
 

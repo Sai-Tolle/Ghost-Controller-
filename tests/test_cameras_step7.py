@@ -272,6 +272,15 @@ def test_controller_pip_and_qml() -> None:
             _check(not vision_sec.property("visible"), "visionSection hidden when no thermal camera detected")
             _check(scale_bar.property("visible") is True, "thermalScaleBar visible when thermal palette active")
             _check(pip_card.property("visible") is True, "videoPipCard visible when PiP stream enabled")
+            vid.setPipSource("mjpeg", "http://127.0.0.1:14662/depth.mjpeg")
+            app.processEvents()
+            pip_pill = _find_obj(pip_card, "pipLabelPill")
+            pip_close = _find_obj(pip_card, "pipCloseBtn")
+            _check(pip_pill is not None and pip_close is not None, "Found pipLabelPill and pipCloseBtn")
+            pill_right = float(pip_pill.property("x")) + float(pip_pill.property("width"))
+            close_left = float(pip_close.property("x"))
+            _check(pill_right <= close_left - 4.0,
+                   f"PiP label pill does not overlap close button ({pill_right:.1f} <= {close_left - 4.0:.1f})")
 
             # Now inject MAVLink camera + thermal range -> cameraHud + radiometricOverlay turn on!
             class _M:
