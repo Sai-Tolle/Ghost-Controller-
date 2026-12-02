@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 import os
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -235,10 +234,58 @@ def test_qml_step5_controls() -> None:
     engine.load(QUrl.fromLocalFile(str(ROOT / "qml" / "Main.qml")))
     root = engine.rootObjects()[0]
     app.processEvents()
-    _check(root.findChild(QObject, "tracebackBtn") is not None, "FlightView has tracebackBtn")
+    tb_btn = root.findChild(QObject, "tracebackBtn")
+    _check(tb_btn is not None, "FlightView has tracebackBtn")
+    _check(tb_btn.property("visible") is False,
+           "tracebackBtn hidden when firmware has not advertised TRACEBACK/SMART_RTL")
+    refs["veh"]._on_event({
+        "type": "modes",
+        "modes": [
+            {"id": "LOITER", "label": "Loiter", "group": "AUTO", "color": "lime"},
+            {"id": "TRACEBACK", "label": "Traceback", "group": "AUTO", "color": "warn"},
+        ],
+    })
+    refs["veh"]._drain_events()
+    app.processEvents()
+    _check(refs["veh"].tracebackAvailable is True and tb_btn.property("visible") is True,
+           "tracebackBtn visible when firmware advertises TRACEBACK")
+    refs["veh"]._on_event({
+        "type": "modes",
+        "modes": [{"id": "LOITER", "label": "Loiter", "group": "AUTO", "color": "lime"}],
+    })
+    refs["veh"]._drain_events()
+    app.processEvents()
+    _check(refs["veh"].tracebackAvailable is False and tb_btn.property("visible") is False,
+           "tracebackBtn hides again when TRACEBACK absent")
+    refs["veh"]._on_event({
+        "type": "modes",
+        "modes": [{"id": "SMART_RTL", "label": "Smart RTL", "group": "AUTO", "color": "warn"}],
+    })
+    refs["veh"]._drain_events()
+    app.processEvents()
+    _check(refs["veh"].tracebackAvailable is True and tb_btn.property("visible") is True,
+           "tracebackBtn visible when ArduPilot advertises SMART_RTL")
     _check(root.findChild(QObject, "holdBtn") is not None, "FlightView has holdBtn")
-    _check(root.findChild(QObject, "nudgeToggleBtn") is not None, "FlightView has nudgeToggleBtn")
+    nudge_btn = root.findChild(QObject, "nudgeToggleBtn")
+    _check(nudge_btn is not None and nudge_btn.property("visible") is True,
+           "nudgeToggleBtn visible when armed in GUIDED mode")
     _check(root.findChild(QObject, "nudgePad") is not None, "FlightView has nudgePad")
+    tm.ingest_frame({
+        "connected": True, "armed": True, "mode": "LOITER", "state": "FLYING",
+        "lat": 47.3977, "lon": 8.5455, "altitude": 10.0, "gps_fix": 3, "sats": 10,
+        "nav_source": "GPS", "local_pos_ok": True, "local_x": 0.0, "local_y": 0.0, "local_z": -10.0,
+    })
+    app.processEvents()
+    _check(nudge_btn.property("visible") is False,
+           "nudgeToggleBtn hidden when leaving GUIDED mode (LOITER)")
+    tm.ingest_frame({
+        "connected": True, "armed": True, "mode": "GUIDED_NOGPS", "state": "FLYING",
+        "altitude": 3.0, "gps_fix": 0, "sats": 0,
+        "nav_source": "FLOWRANGE", "local_pos_ok": True, "local_x": 0.0, "local_y": 0.0, "local_z": -3.0,
+    })
+    app.processEvents()
+    _check(nudge_btn.property("visible") is True,
+           "nudgeToggleBtn visible when armed in GUIDED_NOGPS mode")
 
     root.setView("map")
     app.processEvents()

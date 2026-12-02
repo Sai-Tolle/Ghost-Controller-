@@ -198,6 +198,16 @@ class VehicleController(QObject):
         """Mode catalogue for the detected firmware (dynamic AVAILABLE_MODES first, static fallback)."""
         return self._modes
 
+    @Property(bool, notify=modesChanged)
+    def tracebackAvailable(self) -> bool:
+        """True when the connected firmware advertises TRACEBACK or SMART_RTL."""
+        for m in self._modes:
+            mid = str(m.get("id", "")).strip().upper().replace(" ", "_")
+            lbl = str(m.get("label", "")).strip().upper().replace(" ", "_")
+            if mid in ("TRACEBACK", "SMART_RTL") or lbl in ("TRACEBACK", "SMART_RTL"):
+                return True
+        return False
+
     @Property(str, notify=vehicleStateChanged)
     def vehicleState(self) -> str:
         return self._vehicle_state

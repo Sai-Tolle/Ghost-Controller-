@@ -17,6 +17,9 @@ Item {
 
     readonly property var tm: Telemetry.telemetry
     readonly property bool link: tm.connected
+    readonly property bool guidedActive: link && tm.armed && (tm.mode === "GUIDED" || tm.mode === "GUIDED_NOGPS")
+    property bool nudgeOpen: false
+    onGuidedActiveChanged: if (!guidedActive) nudgeOpen = false
     readonly property bool showVideo: Video.hasFrame
     property bool wasLive: false          // latches once frames were seen
     onShowVideoChanged: if (showVideo) wasLive = true
@@ -272,7 +275,7 @@ Item {
                     if (takeoffPopover.opened) {
                         takeoffPopover.close()
                     } else {
-                        nudgePad.visible = false
+                        root.nudgeOpen = false
                         takeoffPopover.open()
                     }
                 }
@@ -289,12 +292,15 @@ Item {
             }
             HudCmdButton {
                 objectName: "holdBtn"
+                readonly property bool hasTb: typeof Vehicle !== "undefined" && Vehicle !== null && Vehicle.tracebackAvailable
                 Layout.fillWidth: true; Layout.preferredHeight: 40
+                Layout.columnSpan: hasTb ? 1 : 2
                 label: "Hold"
                 onClicked: Vehicle.hold()
             }
             HudCmdButton {
                 objectName: "tracebackBtn"
+                visible: typeof Vehicle !== "undefined" && Vehicle !== null && Vehicle.tracebackAvailable
                 Layout.fillWidth: true; Layout.preferredHeight: 40
                 label: "Traceback"
                 tone: "primary"
@@ -303,12 +309,12 @@ Item {
         }
         HudCmdButton {
             objectName: "nudgeToggleBtn"
-            visible: root.link && root.tm.armed
+            visible: root.guidedActive
             width: parent.width
             label: nudgePad.visible ? "Hide Guided Move" : "Guided Move (Nudge) ›"
             onClicked: {
                 takeoffPopover.close()
-                nudgePad.visible = !nudgePad.visible
+                root.nudgeOpen = !root.nudgeOpen
             }
         }
         HudCmdButton {
@@ -339,8 +345,8 @@ Item {
     Rectangle {
         id: nudgePad
         objectName: "nudgePad"
-        visible: false
-        enabled: root.link && root.tm.armed
+        visible: root.guidedActive && root.nudgeOpen
+        enabled: root.guidedActive
         anchors.left: parent.left; anchors.leftMargin: 292
         anchors.bottom: parent.bottom; anchors.bottomMargin: 16
         width: 232
