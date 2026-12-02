@@ -328,6 +328,13 @@ class VideoController(QObject):
             self.pipFrameChanged.emit()
             self.pipStatusChanged.emit()
             return
+        if (
+            m == self._pip_mode
+            and u == self._pip_url
+            and self._pip_thread is not None
+            and self._pip_thread.is_alive()
+        ):
+            return
         self._pip_mode = m
         self._pip_url = u
         app_settings().setValue("video/pipMode", m)
@@ -372,6 +379,8 @@ class VideoController(QObject):
     def setMode(self, mode: str) -> None:
         if mode not in MODES:
             return
+        if mode == self._config.get_mode() and self._state in ("live", "connecting"):
+            return
         self._apply_mode(mode)
 
     @Slot(str, str, result=bool)
@@ -406,6 +415,8 @@ class VideoController(QObject):
                 self._state = "error"
                 self.statusChanged.emit()
                 return False
+        if url == self._config.get_custom_url(mode):
+            return True
         self._config.set_custom_url(mode, url)
         self.statusChanged.emit()
         if mode == self._config.get_mode():

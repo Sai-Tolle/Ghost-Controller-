@@ -27,9 +27,21 @@ def _detect_edge_touch(app: QGuiApplication | None) -> bool:
         devs = list(QInputDevice.devices())
     except Exception:  # noqa: BLE001
         devs = []
+    return _is_touch_only_devices(devs)
+
+
+def _is_touch_only_devices(devs) -> bool:
+    """True only when a touchscreen is present with no keyboard and no desktop
+    pointer (mouse/touchpad). On Wayland, Qt omits keyboards from
+    QInputDevice.devices(), so checking TouchPad/Mouse prevents laptops with
+    touchscreens from falsely triggering edge touch mode."""
     has_touch = any(d.type() == QInputDevice.DeviceType.TouchScreen for d in devs)
     has_kbd = any(d.type() == QInputDevice.DeviceType.Keyboard for d in devs)
-    return has_touch and not has_kbd
+    has_pointer = any(
+        d.type() in (QInputDevice.DeviceType.Mouse, QInputDevice.DeviceType.TouchPad)
+        for d in devs
+    )
+    return has_touch and not has_kbd and not has_pointer
 
 
 def _detect_single_window(app: QGuiApplication | None) -> bool:

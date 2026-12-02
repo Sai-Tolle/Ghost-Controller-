@@ -176,16 +176,18 @@ Item {
 
         Column {
             id: deckCol
+            objectName: "touchKeyboardCol"
             anchors.fill: parent
             anchors.margins: 10
             spacing: 6
 
             // Header bar: live preview + Clear + Layout toggle + Cancel + Hide
             Row {
+                objectName: "touchKeyboardHeader"
                 width: parent.width
                 spacing: 6
                 Rectangle {
-                    width: parent.width - (kb.numericLayout ? 186 : 206)
+                    width: Math.max(40, parent.width - (kb.numericLayout ? 198 : 218))
                     height: 30; radius: 6
                     color: Token.color_ui_fill
                     border.width: 1; border.color: Token.color_ui_line
@@ -284,6 +286,10 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 4
                         readonly property real baseW: Math.floor((parent.width - 36) / 10)
+                        readonly property real rowTargetW: baseW * 10 + 36
+                        readonly property real metaW: Math.max(44, Math.round(baseW * 1.2))
+                        readonly property real doneW: Math.max(58, Math.round(baseW * 1.4))
+                        readonly property real spaceW: Math.max(baseW, rowTargetW - 5 * baseW - metaW - doneW - 28)
                         Repeater {
                             model: modelData
                             delegate: KeyBtn {
@@ -291,10 +297,10 @@ Item {
                                 readonly property bool isSpace: modelData === "Space"
                                 readonly property bool isDone: modelData === "Done"
                                 readonly property bool isMeta: modelData === "⇧" || modelData === "⌫" || modelData === "SYM" || modelData === "ABC"
-                                width: isSpace ? Math.max(baseW * 2.6, 110)
-                                     : isDone ? Math.max(baseW * 1.8, 72)
-                                     : isMeta ? Math.max(baseW * 1.25, 48)
-                                     : baseW
+                                width: isSpace ? parent.spaceW
+                                     : isDone ? parent.doneW
+                                     : isMeta ? parent.metaW
+                                     : parent.baseW
                                 keyHeight: 34
                                 label: (!isMeta && !isSpace && !isDone && kb.shifted) ? modelData.toUpperCase() : modelData
                                 tone: isDone ? "primary" : (isMeta ? "dim" : "normal")

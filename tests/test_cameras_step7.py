@@ -256,13 +256,20 @@ def test_controller_pip_and_qml() -> None:
             qroot = engine.rootObjects()[0]
             app.processEvents()
 
+            qroot.setProperty("videoOpen", True)
+            for _ in range(15):
+                app.processEvents()
+                time.sleep(0.02)
+
             cam_hud = _find_obj(qroot, "cameraHud")
             scale_bar = _find_obj(qroot, "thermalScaleBar")
             pip_card = _find_obj(qroot, "videoPipCard")
             radio_overlay = _find_obj(qroot, "radiometricOverlay")
-            _check(all(x is not None for x in (cam_hud, scale_bar, pip_card, radio_overlay)),
-                   "Found cameraHud, thermalScaleBar, videoPipCard, radiometricOverlay")
+            vision_sec = _find_obj(qroot, "visionSection")
+            _check(all(x is not None for x in (cam_hud, scale_bar, pip_card, radio_overlay, vision_sec)),
+                   "Found cameraHud, thermalScaleBar, videoPipCard, radiometricOverlay, visionSection")
             _check(not cam_hud.property("visible"), "cameraHud hidden when no MAVLink camera answered")
+            _check(not vision_sec.property("visible"), "visionSection hidden when no thermal camera detected")
             _check(scale_bar.property("visible") is True, "thermalScaleBar visible when thermal palette active")
             _check(pip_card.property("visible") is True, "videoPipCard visible when PiP stream enabled")
 
@@ -287,6 +294,7 @@ def test_controller_pip_and_qml() -> None:
             app.processEvents()
             _check(cam_hud.property("visible") is True, "cameraHud visible once MAVLink camera answers")
             _check(radio_overlay.property("visible") is True, "radiometricOverlay visible on CAMERA_THERMAL_RANGE")
+            _check(vision_sec.property("visible") is True, "visionSection visible when thermal/radiometric stream detected")
         finally:
             vid.shutdown()
 

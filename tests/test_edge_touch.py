@@ -53,7 +53,22 @@ def test_touch_controller() -> None:
         os.environ["HOME"] = td
         os.environ["XDG_CONFIG_HOME"] = td + "/cfg"
         try:
-            from app.bridge.touch import TouchController
+            from PySide6.QtGui import QInputDevice
+            from app.bridge.touch import TouchController, _is_touch_only_devices
+
+            class _Dev:
+                def __init__(self, t): self._t = t
+                def type(self): return self._t
+
+            DT = QInputDevice.DeviceType
+            _check(_is_touch_only_devices([_Dev(DT.TouchScreen)]) is True,
+                   "Touch-only edge device triggers touchMode")
+            _check(_is_touch_only_devices([_Dev(DT.TouchScreen), _Dev(DT.TouchPad)]) is False,
+                   "Wayland laptop (TouchScreen + TouchPad, no Keyboard listed) stays desktop")
+            _check(_is_touch_only_devices([_Dev(DT.TouchScreen), _Dev(DT.Mouse)]) is False,
+                   "Desktop with TouchScreen + Mouse stays desktop")
+            _check(_is_touch_only_devices([_Dev(DT.TouchScreen), _Dev(DT.Keyboard)]) is False,
+                   "Device with TouchScreen + Keyboard stays desktop")
 
             os.environ["GH_EDGE_TOUCH"] = "1"
             t1 = TouchController(app)
@@ -204,6 +219,30 @@ def test_edge_800x480_and_keyboard() -> None:
             app.processEvents()
             _check(kb.property("panelVisible") is True and kb.property("numericLayout") is False,
                    "TouchKeyboard switches to QWERTY layout on search TextField")
+            deck = _find_item(kb, "touchKeyboardDeck")
+            col = _find_item(kb, "touchKeyboardCol")
+            hdr = _find_item(kb, "touchKeyboardHeader")
+            _check(deck is not None and col is not None and hdr is not None,
+                   "Found touchKeyboardDeck, touchKeyboardCol, touchKeyboardHeader")
+            deck_w = float(deck.property("width"))
+            # Verify header and every QWERTY row (normal & symbols) stay inside deck margins (10..deck_w-10)
+            hdr_right = hdr.mapToItem(deck, 0, 0).x() + sum(float(c.property("width")) for c in hdr.childItems()) + 6 * (len(hdr.childItems()) - 1)
+            _check(hdr_right <= deck_w - 9.5, f"Header row fits within deck ({hdr_right:.1f} <= {deck_w - 10:.1f})")
+            for sym_flag in (False, True):
+                kb.setProperty("symbols", sym_flag)
+                app.processEvents()
+                checked_rows = 0
+                for sub in col.childItems():
+                    for maybe_row in sub.childItems():
+                        if hasattr(maybe_row, "childItems") and len(maybe_row.childItems()) >= 7:
+                            p_left = maybe_row.mapToItem(deck, 0, 0).x()
+                            p_right = p_left + float(maybe_row.property("width"))
+                            _check(p_left >= 9.0 and p_right <= deck_w - 9.0,
+                                   f"QWERTY row (sym={sym_flag}) fits inside deck margins ({p_left:.1f}..{p_right:.1f} in 10..{deck_w-10:.1f})")
+                            checked_rows += 1
+                _check(checked_rows == 5, f"Checked all 5 QWERTY rows (sym={sym_flag})")
+            kb.setProperty("symbols", False)
+            app.processEvents()
             kb.pressChar("R")
             kb.pressChar("T")
             app.processEvents()

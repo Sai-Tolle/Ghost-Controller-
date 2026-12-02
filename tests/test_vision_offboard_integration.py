@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import socket
 import sys
 import threading
 import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("GH_QSETTINGS_APP", "ghost-handler-tests")
+os.environ.setdefault("GH_VISION_AUTOSTART", "0")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -128,6 +133,7 @@ def main() -> int:
 
     lake = DataLakeController()
     video = VideoController(data_lake=lake)
+    video.setMode("test")
     vision = VisionController(video=video)
     engine.rootContext().setContextProperty("Video", video)
     engine.rootContext().setContextProperty("Vision", vision)
@@ -147,16 +153,26 @@ def main() -> int:
 
     def _drive() -> None:
         try:
+            deadline = time.monotonic() + 3.0
+            while not video.hasFrame and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.02)
+            assert video.hasFrame and video.sourceLabel == "test", f"Expected live test feed, got {video.sourceLabel}"
             assert vision.connected, "VisionController did not receive UDP telemetry"
             assert len(vision.mapPoints) == 80, f"Expected 80 map points, got {len(vision.mapPoints)}"
 
             vision.setVisionMode("person_track")
+            assert video.sourceLabel == "test", f"person_track unexpectedly replaced live feed: {video.sourceLabel}"
             vision.setEngaged(True)
             vision.sendPersonClick(0.5, 0.5)
             vision.sendPersonBox(0.35, 0.25, 0.65, 0.75)
             vision.sendPersonUnlock()
 
             vision.setVisionMode("depth")
+            assert video.sourceLabel == "test", f"depth unexpectedly replaced live feed: {video.sourceLabel}"
+            assert video.pipMode == "mjpeg" and video.pipUrl == vision.depthPreviewUrl, (
+                f"Expected depth PiP, got {video.pipMode} {video.pipUrl}"
+            )
             vision.setEngaged(True)
             vision.sendDepthTeleop(0.55, 0.0, 0.0, 0.0)
             vision.sendDepthClickSteer(0.62, 0.45)
@@ -165,6 +181,8 @@ def main() -> int:
             vision.sendDepthExplore(True)
             vision.saveDepthMap("/tmp/test_gcs_ui_map.ply")
             vision.connectVisionVideo(withDepthPip=False)
+            assert video.sourceLabel.startswith("mjpeg:"), f"Expected explicit connectVisionVideo -> mjpeg, got {video.sourceLabel}"
+            assert video.pipMode == "off", f"Expected depth PiP cleared, got {video.pipMode}"
             results["done"] = True
         except Exception as exc:
             results["err"] = repr(exc)

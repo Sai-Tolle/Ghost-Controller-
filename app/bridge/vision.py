@@ -164,9 +164,11 @@ class VisionController(QObject):
         now = time.monotonic()
         emit_state = False
         emit_map = False
+        just_connected = False
         with self._lock:
             is_conn = self._last_rx_ts > 0.0 and (now - self._last_rx_ts) < 3.0
             if is_conn != self._connected:
+                just_connected = is_conn
                 self._connected = is_conn
                 emit_state = True
             if self._pending_dirty:
@@ -184,6 +186,8 @@ class VisionController(QObject):
 
         if emit_state:
             self.stateChanged.emit()
+        if just_connected and self._vision_mode in ("person_track", "depth"):
+            self._sync_vision_video(with_depth_pip=(self._vision_mode == "depth"))
         if emit_map:
             self.mapChanged.emit()
 
@@ -293,7 +297,7 @@ class VisionController(QObject):
             self._vision_mode = mapped
             self._engaged = True
             self.stateChanged.emit()
-            self.connectVisionVideo(withDepthPip=(mapped == "depth"))
+            self._sync_vision_video(with_depth_pip=(mapped == "depth"))
         else:
             self._engaged = False
             self._vision_mode = "off"
@@ -318,7 +322,7 @@ class VisionController(QObject):
                 and os.environ.get("GH_VISION_AUTOSTART", "1") != "0"
             ):
                 self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "gz"), 1.5)
-            self.connectVisionVideo(withDepthPip=True)
+            self._sync_vision_video(with_depth_pip=True)
         else:
             if self._video is not None and self._video.pipUrl == self.depthPreviewUrl:
                 self._video.setPipSource("off", "")
@@ -328,7 +332,7 @@ class VisionController(QObject):
                     and os.environ.get("GH_VISION_AUTOSTART", "1") != "0"
                 ):
                     self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "gz"), 2.0)
-                self.connectVisionVideo(withDepthPip=False)
+                self._sync_vision_video(with_depth_pip=False)
         self.stateChanged.emit()
 
     @Slot(bool)
@@ -486,6 +490,22 @@ class VisionController(QObject):
 
     # ---- QML slots: video & ROS 2 stack helpers --------------------------
 
+    def _sync_vision_video(self, with_depth_pip: bool = False) -> None:
+        """Preserve an already-live primary feed (e.g. auto/UDP RTP) when
+        entering a Vision mode; only fall back to raw.mjpeg if no primary feed
+        is active and the Vision MJPEG bridge is reachable."""
+        if self._video is None:
+            return
+        bridge_up = self._connected or self._external_bridge_alive()
+        has_primary = bool(self._video.hasFrame or self._video.state == "live")
+        if not has_primary and bridge_up:
+            self._video.setCustomUrl("mjpeg", self.mjpegUrl)
+            self._video.setMode("mjpeg")
+        if with_depth_pip and bridge_up:
+            self._video.setPipSource("mjpeg", self.depthPreviewUrl)
+        elif not with_depth_pip and self._video.pipUrl == self.depthPreviewUrl:
+            self._video.setPipSource("off", "")
+
     @Slot(bool)
     def connectVisionVideo(self, withDepthPip: bool = False) -> None:
         if self._video is None:
@@ -612,7 +632,7 @@ class VisionController(QObject):
             self.launchUnifiedStack(cameraSource=cameraSource, targetAlt=targetAlt)
         self._vision_mode = m
         self.stateChanged.emit()
-        self.connectVisionVideo(withDepthPip=(m == "depth"))
+        self._sync_vision_video(with_depth_pip=(m == "depth"))
 
     @Slot()
     def stopStack(self) -> None:

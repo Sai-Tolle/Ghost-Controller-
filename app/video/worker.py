@@ -459,12 +459,21 @@ class VideoWorker:
                     if "multipart/x-mixed-replace" not in ctype and "image/jpeg" not in ctype:
                         raise RuntimeError(f"not an MJPEG endpoint ({ctype or 'no content-type'})")
                     while not self._stop.is_set() and not self._wake.is_set():
-                        chunk = resp.read(1024)
+                        chunk = resp.read(16384)
                         if not chunk:
                             raise RuntimeError("mjpeg stream ended")
                         buf += chunk
-                        a, b = buf.find(b"\xff\xd8"), buf.find(b"\xff\xd9")
-                        if a != -1 and b != -1 and b > a:
+                        while True:
+                            a = buf.find(b"\xff\xd8")
+                            if a == -1:
+                                if len(buf) > 4096:
+                                    buf = buf[-2:]
+                                break
+                            b = buf.find(b"\xff\xd9", a + 2)
+                            if b == -1:
+                                if a > 0:
+                                    buf = buf[a:]
+                                break
                             jpg = buf[a:b + 2]
                             buf = buf[b + 2:]
                             img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -473,7 +482,7 @@ class VideoWorker:
                                 if w > MAX_WIDTH or h > MAX_HEIGHT:
                                     img = _resize_fit(img, MAX_WIDTH, MAX_HEIGHT)
                                 self._emit(img)
-                        elif len(buf) > 8 * 1024 * 1024:
+                        if len(buf) > 8 * 1024 * 1024:
                             # SOI without EOI (bogus endpoint) — drop instead
                             # of growing without bound.
                             buf = buf[-1024:]

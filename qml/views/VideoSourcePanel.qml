@@ -169,8 +169,12 @@ Rectangle {
         }
 
         // Vision: Thermal palette, Isotherm, & IR / Night Vision enhancement
+        // Hidden unless the vehicle advertises a thermal stream or radiometric readings.
         Rectangle {
             objectName: "visionSection"
+            readonly property bool thermalDetected: (typeof Camera !== "undefined" && Camera !== null)
+                                                    && (Camera.thermalStream || Camera.radiometric)
+            visible: thermalDetected
             width: parent.width
             height: visCol.implicitHeight + 16
             radius: 9
