@@ -18,7 +18,7 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, PointCloud2
 from std_msgs.msg import Bool, String
 
-from .ros_image import imgmsg_to_bgr
+from .ros_image import bgr_to_imgmsg, imgmsg_to_bgr
 
 
 class _MjpegServer(ThreadingHTTPServer):
@@ -73,11 +73,15 @@ class GcsBridgeNode(Node):
         self.declare_parameter("cmd_port", 14660)
         self.declare_parameter("telemetry_port", 14661)
         self.declare_parameter("mjpeg_port", 14662)
+        self.declare_parameter("cam_port", 14663)
+        self.declare_parameter("gcs_cam_fallback_timeout_s", 1.5)
         self.declare_parameter("max_udp_points", 900)
 
         self.cmd_port = int(self.get_parameter("cmd_port").value)
         self.telemetry_port = int(self.get_parameter("telemetry_port").value)
         self.mjpeg_port = int(self.get_parameter("mjpeg_port").value)
+        self.cam_port = int(self.get_parameter("cam_port").value)
+        self.gcs_cam_fallback_timeout_s = float(self.get_parameter("gcs_cam_fallback_timeout_s").value)
         self.max_udp_points = int(self.get_parameter("max_udp_points").value)
         self.running = True
 
@@ -89,6 +93,7 @@ class GcsBridgeNode(Node):
         self._raw_seq = 0
         self._depth_jpg: Optional[bytes] = None
         self._depth_seq = 0
+        self._last_ext_cam_ts = 0.0
 
         # Publishers to px4_vision_offboard nodes
         self.person_enable_pub = self.create_publisher(Bool, "/vision/person_track/enable", 10)
@@ -104,6 +109,7 @@ class GcsBridgeNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
+        self.gcs_cam_pub = self.create_publisher(Image, "/camera/image_raw", cam_qos)
         self.create_subscription(String, "/vision/person_track/status", self._on_person_status, 10)
         self.create_subscription(String, "/vision/depth/status", self._on_depth_status, 10)
         self.create_subscription(PointCloud2, "/vision/depth/map_cloud", self._on_cloud, 2)
@@ -116,8 +122,15 @@ class GcsBridgeNode(Node):
         self._rx_sock.bind(("127.0.0.1", self.cmd_port))
         self._rx_sock.settimeout(0.2)
 
+        self._cam_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._cam_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._cam_sock.bind(("127.0.0.1", self.cam_port))
+        self._cam_sock.settimeout(0.2)
+
         self._rx_thread = threading.Thread(target=self._cmd_loop, daemon=True)
         self._rx_thread.start()
+        self._cam_thread = threading.Thread(target=self._cam_rx_loop, daemon=True)
+        self._cam_thread.start()
 
         self._httpd = _MjpegServer(("127.0.0.1", self.mjpeg_port), _make_mjpeg_handler(self))
         self._http_thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
@@ -126,7 +139,7 @@ class GcsBridgeNode(Node):
         self.create_timer(0.15, self._publish_udp_tick)  # ~6.7 Hz telemetry + map points
         self.get_logger().info(
             f"GCS Vision Bridge active: cmd=udp:{self.cmd_port} tm=udp:{self.telemetry_port} "
-            f"mjpeg=http://127.0.0.1:{self.mjpeg_port}/raw.mjpeg"
+            f"cam=udp:{self.cam_port} mjpeg=http://127.0.0.1:{self.mjpeg_port}/raw.mjpeg"
         )
 
     def get_jpeg(self, depth: bool = False) -> tuple[int, Optional[bytes]]:
@@ -152,14 +165,44 @@ class GcsBridgeNode(Node):
             pass
 
     def _on_raw_image(self, msg: Image) -> None:
+        is_external = msg.header.frame_id != "gcs_video"
         bgr = imgmsg_to_bgr(msg)
         if bgr is None:
             return
         ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
         if ok:
             with self._lock:
+                if is_external:
+                    self._last_ext_cam_ts = time.monotonic()
                 self._raw_jpg = buf.tobytes()
                 self._raw_seq += 1
+
+    def _cam_rx_loop(self) -> None:
+        """Accept JPEG frames from GCS VideoController when no Gazebo/onboard ROS 2 camera is active."""
+        while self.running:
+            try:
+                data, _addr = self._cam_sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not data or not rclpy.ok():
+                continue
+            with self._lock:
+                ext_active = (
+                    self._last_ext_cam_ts > 0.0
+                    and (time.monotonic() - self._last_ext_cam_ts) < self.gcs_cam_fallback_timeout_s
+                )
+            if ext_active:
+                continue
+            bgr = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if bgr is None:
+                continue
+            msg = bgr_to_imgmsg(bgr, frame_id="gcs_video", stamp=self.get_clock().now().to_msg())
+            try:
+                self.gcs_cam_pub.publish(msg)
+            except Exception:
+                pass
 
     def _on_depth_image(self, msg: Image) -> None:
         bgr = imgmsg_to_bgr(msg)
@@ -269,6 +312,7 @@ class GcsBridgeNode(Node):
         try:
             self._rx_sock.close()
             self._tx_sock.close()
+            self._cam_sock.close()
         except Exception:
             pass
 

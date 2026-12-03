@@ -41,6 +41,125 @@ DEFAULT_MAPS_DIR = Path.home() / ".local" / "share" / "GhostHandler" / "maps"
 _CMD_PORT = int(os.environ.get("GH_VISION_CMD_PORT", "14660"))
 _TM_PORT = int(os.environ.get("GH_VISION_TM_PORT", "14661"))
 _MJPEG_PORT = int(os.environ.get("GH_VISION_MJPEG_PORT", "14662"))
+_CAM_PORT = int(os.environ.get("GH_VISION_CAM_PORT", "14663"))
+_UXRCE_LOG = Path("/tmp/gcs_micro_xrce.log")
+_UXRCE_PROBE_S = 5.0
+_UXRCE_BAUDS = ("921600", "115200")
+
+
+def _serial_port_priority(dev: str, desc: str) -> tuple[int, str]:
+    low = f"{dev} {desc}".lower()
+    if any(k in low for k in ("px4", "pixhawk", "fmu", "holybro", "cube", "ark", "matek")):
+        return (0, dev)
+    if "ttyacm" in low or "usbmodem" in low:
+        return (1, dev)
+    if any(k in low for k in ("ftdi", "cp210", "ch340", "uart", "usb")):
+        return (2, dev)
+    return (3, dev)
+
+
+def detect_uxrce_serial_ports(exclude_targets: tuple[str, ...] = ()) -> list[str]:
+    """Return candidate hardware serial ports for PX4 uXRCE-DDS, excluding active MAVLink ports."""
+    excluded_real: set[str] = set()
+    for tgt in exclude_targets:
+        s = str(tgt or "").strip()
+        if not s or s.startswith(("udp", "tcp")):
+            continue
+        excluded_real.add(s)
+        try:
+            excluded_real.add(os.path.realpath(s))
+        except OSError:
+            pass
+
+    candidates: list[tuple[tuple[int, str], str]] = []
+    try:
+        from serial.tools import list_ports
+
+        for port in list_ports.comports():
+            dev = str(port.device or "")
+            if not (
+                any(k in dev for k in ("ttyUSB", "ttyACM", "usbmodem", "usbserial"))
+                or dev.upper().startswith("COM")
+            ):
+                continue
+            try:
+                real = os.path.realpath(dev)
+            except OSError:
+                real = dev
+            if dev in excluded_real or real in excluded_real:
+                continue
+            desc = " ".join(
+                str(x or "") for x in (port.description, getattr(port, "manufacturer", ""), getattr(port, "product", ""))
+            )
+            candidates.append((_serial_port_priority(dev, desc), dev))
+    except ImportError:
+        pass
+
+    if os.path.exists("/dev/serial0"):
+        try:
+            real0 = os.path.realpath("/dev/serial0")
+            cmdline = Path("/proc/cmdline").read_text(encoding="utf-8", errors="ignore")
+            is_console = any(f"console={n}" in cmdline for n in ("serial0", "serial1", os.path.basename(real0)))
+        except OSError:
+            real0 = "/dev/serial0"
+            is_console = False
+        if not is_console and "/dev/serial0" not in excluded_real and real0 not in excluded_real:
+            candidates.append(((2, "/dev/serial0"), "/dev/serial0"))
+
+    candidates.sort(key=lambda item: item[0])
+    return [dev for _prio, dev in candidates]
+
+
+def build_uxrce_candidates(
+    mav_target: str | None = None,
+    sitl_running: bool = False,
+    ports: list[str] | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[list[list[str]], bool]:
+    """Build MicroXRCEAgent transport argument lists. Returns (candidates, auto_mode)."""
+    e = os.environ if env is None else env
+    custom_args = e.get("GH_UXRCE_ARGS", "").strip()
+    if custom_args:
+        return ([shlex.split(custom_args)], False)
+    if e.get("GH_UXRCE_DEV", "").strip():
+        dev = e["GH_UXRCE_DEV"].strip()
+        baud = e.get("GH_UXRCE_BAUD", "921600").strip() or "921600"
+        return ([["serial", "-D", dev, "-b", baud]], False)
+    if e.get("GH_UXRCE_PORT", "").strip():
+        port = e["GH_UXRCE_PORT"].strip()
+        return ([["udp4", "-p", port]], False)
+
+    candidates: list[list[str]] = [["udp4", "-p", "8888"]]
+    if not sitl_running:
+        serial_ports = ports if ports is not None else detect_uxrce_serial_ports(
+            exclude_targets=(mav_target,) if mav_target else ()
+        )
+        for dev in serial_ports:
+            for baud in _UXRCE_BAUDS:
+                candidates.append(["serial", "-D", dev, "-b", baud])
+    return (candidates, True)
+
+
+def encode_cam_frame(frame: Any, max_dim: int = 640, max_bytes: int = 58000) -> bytes | None:
+    """Resize and JPEG-encode a BGR frame under the localhost UDP datagram limit."""
+    if frame is None:
+        return None
+    try:
+        import cv2
+    except Exception:
+        return None
+    h, w = frame.shape[:2]
+    if h <= 0 or w <= 0:
+        return None
+    img = frame
+    if max(h, w) > max_dim:
+        scale = float(max_dim) / float(max(h, w))
+        img = cv2.resize(frame, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+    for quality in (82, 60, 42):
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if ok and len(buf) <= max_bytes:
+            return buf.tobytes()
+    return None
 
 
 class VisionController(QObject):
@@ -76,6 +195,12 @@ class VisionController(QObject):
         self._procs: list[subprocess.Popen] = []
         self._stack_running = False
         self._last_saved_ply = ""
+        self._uxrce_proc: subprocess.Popen | None = None
+        self._uxrce_candidates: list[list[str]] = []
+        self._uxrce_idx = 0
+        self._uxrce_started_ts = 0.0
+        self._uxrce_auto = False
+        self._uxrce_transport = ""
 
         self._tx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._rx_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -90,6 +215,10 @@ class VisionController(QObject):
         self._stop = threading.Event()
         self._rx_thread = threading.Thread(target=self._rx_loop, name="gh-vision-rx", daemon=True)
         self._rx_thread.start()
+        self._cam_tx_thread: threading.Thread | None = None
+        if self._video is not None and hasattr(self._video, "_hub"):
+            self._cam_tx_thread = threading.Thread(target=self._cam_tx_loop, name="gh-vision-cam-tx", daemon=True)
+            self._cam_tx_thread.start()
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(100)  # 10 Hz GUI signal pump
@@ -181,8 +310,14 @@ class VisionController(QObject):
         # Reap dead child processes if stack was started from GUI
         if self._stack_running and all(p.poll() is not None for p in self._procs):
             self._procs.clear()
+            self._uxrce_proc = None
             self._stack_running = False
             self.stackChanged.emit()
+        elif self._stack_running and self._uxrce_auto and self._uxrce_proc is not None:
+            proc_dead = self._uxrce_proc.poll() is not None
+            timed_out = (now - self._uxrce_started_ts) >= _UXRCE_PROBE_S
+            if (proc_dead or timed_out) and not self._uxrce_has_session() and not self._is_sitl_running():
+                self._cycle_uxrce_candidate()
 
         if emit_state:
             self.stateChanged.emit()
@@ -190,6 +325,47 @@ class VisionController(QObject):
             self._sync_vision_video(with_depth_pip=(self._vision_mode == "depth"))
         if emit_map:
             self.mapChanged.emit()
+
+    def _is_vision_mjpeg_primary(self) -> bool:
+        if self._video is None:
+            return False
+        cfg = getattr(self._video, "_config", None)
+        if cfg is not None:
+            try:
+                if cfg.get_mode() == "mjpeg":
+                    url = str(cfg.get_custom_url("mjpeg") or "")
+                    if f":{_MJPEG_PORT}/" in url or url in (self.mjpegUrl, self.depthPreviewUrl):
+                        return True
+            except Exception:
+                pass
+        lbl = str(getattr(self._video, "sourceLabel", "") or "")
+        return f":{_MJPEG_PORT}/" in lbl
+
+    def _cam_tx_loop(self) -> None:
+        """Forward primary VideoController frames to gcs_bridge_node for real hardware & Gazebo fallback."""
+        last_seen = -1
+        while not self._stop.wait(1.0 / 15.0):
+            if not self._connected or self._vision_mode not in ("person_track", "depth"):
+                continue
+            if self._video is None or self._is_vision_mjpeg_primary():
+                continue
+            hub = getattr(self._video, "_hub", None)
+            if hub is None:
+                continue
+            frame_seq = getattr(hub, "frames", 0)
+            if frame_seq == last_seen:
+                continue
+            frame = hub.latest(max_age=0.5)
+            if frame is None:
+                continue
+            last_seen = frame_seq
+            jpg = encode_cam_frame(frame)
+            if jpg is None:
+                continue
+            try:
+                self._tx_sock.sendto(jpg, ("127.0.0.1", _CAM_PORT))
+            except OSError:
+                pass
 
     def _send_cmd(self, payload: dict[str, Any]) -> None:
         try:
@@ -243,6 +419,10 @@ class VisionController(QObject):
     @Property(bool, notify=stackChanged)
     def stackRunning(self) -> bool:
         return self._stack_running
+
+    @Property(str, notify=stackChanged)
+    def uxrceTransport(self) -> str:
+        return self._uxrce_transport
 
     @Property(str, notify=stateChanged)
     def lastSavedPly(self) -> str:
@@ -547,37 +727,109 @@ class VisionController(QObject):
                 return str(cand)
         return shutil.which("MicroXRCEAgent")
 
-    def _ensure_micro_xrce_agent(self) -> None:
-        """Start MicroXRCEAgent automatically if installed and not already running."""
-        agent_bin = self._find_micro_xrce_agent()
-        if not agent_bin:
-            return
+    def _active_mav_target(self) -> str:
+        ext = getattr(self._telemetry, "_external", None) if self._telemetry is not None else None
+        rt = getattr(ext, "_runtime", None)
+        mav = getattr(rt, "mav_conn", None)
+        return str(getattr(mav, "active_target", "") or "")
+
+    @staticmethod
+    def _is_sitl_running() -> bool:
+        for pat in ("^px4$", "gz sim"):
+            try:
+                if subprocess.run(["pgrep", "-f" if " " in pat else "-x", pat], capture_output=True).returncode == 0:
+                    return True
+            except OSError:
+                pass
+        return False
+
+    def _uxrce_has_session(self) -> bool:
+        if self.px4ModesRegistered:
+            return True
         try:
-            if subprocess.run(["pgrep", "-x", "MicroXRCEAgent"], capture_output=True).returncode == 0:
-                return
+            if _UXRCE_LOG.is_file():
+                txt = _UXRCE_LOG.read_text(encoding="utf-8", errors="ignore")
+                return "session established" in txt or "participant created" in txt
         except OSError:
             pass
-        custom_args = os.environ.get("GH_UXRCE_ARGS", "").strip()
-        if custom_args:
-            args = [agent_bin, *shlex.split(custom_args)]
-        elif os.environ.get("GH_UXRCE_DEV", "").strip():
-            dev = os.environ["GH_UXRCE_DEV"].strip()
-            baud = os.environ.get("GH_UXRCE_BAUD", "921600").strip()
-            args = [agent_bin, "serial", "--dev", dev, "-b", baud]
-        else:
-            port = os.environ.get("GH_UXRCE_PORT", "8888").strip()
-            args = [agent_bin, "udp4", "-p", port]
+        return False
+
+    def _stop_uxrce_proc(self) -> None:
+        proc = self._uxrce_proc
+        if proc is None:
+            return
+        self._uxrce_proc = None
+        if proc in self._procs:
+            self._procs.remove(proc)
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except Exception:
+                    pass
+
+    def _start_uxrce_candidate(self, agent_bin: str, args: list[str]) -> bool:
+        self._stop_uxrce_proc()
         try:
-            with open("/tmp/gcs_micro_xrce.log", "w") as log_file:
+            with open(_UXRCE_LOG, "w") as log_file:
                 proc = subprocess.Popen(
-                    args,
+                    [agent_bin, *args],
                     stdout=log_file,
                     stderr=subprocess.STDOUT,
                     preexec_fn=os.setsid,
                 )
+            self._uxrce_proc = proc
             self._procs.append(proc)
+            self._uxrce_started_ts = time.monotonic()
+            self._uxrce_transport = " ".join(args)
+            self.stackChanged.emit()
+            return True
+        except OSError:
+            return False
+
+    def _cycle_uxrce_candidate(self) -> None:
+        agent_bin = self._find_micro_xrce_agent()
+        if not agent_bin:
+            return
+        candidates, auto = build_uxrce_candidates(
+            mav_target=self._active_mav_target(),
+            sitl_running=self._is_sitl_running(),
+        )
+        if not auto or len(candidates) <= 1:
+            return
+        self._uxrce_candidates = candidates
+        self._uxrce_idx = (self._uxrce_idx + 1) % len(self._uxrce_candidates)
+        self._start_uxrce_candidate(agent_bin, self._uxrce_candidates[self._uxrce_idx])
+
+    def _ensure_micro_xrce_agent(self) -> None:
+        """Start MicroXRCEAgent automatically (auto-detecting UDP vs hardware serial) if not already running."""
+        if self.px4ModesRegistered:
+            self._uxrce_transport = "external"
+            return
+        agent_bin = self._find_micro_xrce_agent()
+        if not agent_bin:
+            return
+        try:
+            if self._uxrce_proc is None and subprocess.run(["pgrep", "-x", "MicroXRCEAgent"], capture_output=True).returncode == 0:
+                self._uxrce_transport = "external"
+                return
         except OSError:
             pass
+        if self._uxrce_proc is not None and self._uxrce_proc.poll() is None:
+            return
+
+        candidates, auto = build_uxrce_candidates(
+            mav_target=self._active_mav_target(),
+            sitl_running=self._is_sitl_running(),
+        )
+        self._uxrce_candidates = candidates
+        self._uxrce_auto = auto
+        self._uxrce_idx = 0
+        if candidates:
+            self._start_uxrce_candidate(agent_bin, candidates[0])
 
     @Slot(str, float)
     def launchUnifiedStack(self, cameraSource: str = "gz", targetAlt: float = 1.5) -> None:
@@ -585,8 +837,10 @@ class VisionController(QObject):
         self._ensure_micro_xrce_agent()
         if self._connected or self._stack_running or self._external_bridge_alive():
             return
-        cam_src = str(cameraSource or os.environ.get("GH_VISION_CAMERA", "gz")).strip().lower()
-        if cam_src not in ("gz", "rtp", "none"):
+        cam_src = str(cameraSource or os.environ.get("GH_VISION_CAMERA", "auto")).strip().lower()
+        if cam_src == "auto":
+            cam_src = "gz"
+        elif cam_src not in ("gz", "rtp", "gcs", "none"):
             cam_src = "gz"
         DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -607,7 +861,16 @@ class VisionController(QObject):
             "DISPLAY": os.environ.get("DISPLAY", ":0"),
             "PX4_VISION_WS": str(VISION_WS),
         }
-        for key in ("GZ_PARTITION", "GZ_IP", "GZ_RELAY", "ROS_LOCALHOST_ONLY"):
+        for key in (
+            "GZ_PARTITION",
+            "GZ_IP",
+            "GZ_RELAY",
+            "ROS_LOCALHOST_ONLY",
+            "RMW_IMPLEMENTATION",
+            "ROS_DISCOVERY_SERVER",
+            "CYCLONEDDS_URI",
+            "FASTRTPS_DEFAULT_PROFILES_FILE",
+        ):
             if key in os.environ:
                 clean_env[key] = os.environ[key]
         with open("/tmp/gcs_vision_ros2.log", "w") as log_file:
@@ -650,6 +913,8 @@ class VisionController(QObject):
                     except Exception:
                         pass
         self._procs.clear()
+        self._uxrce_proc = None
+        self._uxrce_auto = False
         if self._stack_running:
             self._stack_running = False
             self.stackChanged.emit()
@@ -658,6 +923,9 @@ class VisionController(QObject):
         self._stop.set()
         self._poll_timer.stop()
         self.stopStack()
+        for t in (self._rx_thread, self._cam_tx_thread):
+            if t is not None and t.is_alive():
+                t.join(timeout=0.6)
         try:
             self._rx_sock.close()
         except OSError:

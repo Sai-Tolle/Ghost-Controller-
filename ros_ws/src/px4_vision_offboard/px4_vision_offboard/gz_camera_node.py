@@ -8,21 +8,109 @@ os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 import threading
 import time
 import cv2
-import gz.msgs10.image_pb2 as gz_image_pb2
-import gz.transport13 as gz_transport
 import numpy as np
-import rclpy
-from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Image
 
-from px4_vision_offboard.ros_image import bgr_to_imgmsg
+try:
+    import gz.msgs10.image_pb2 as gz_image_pb2
+    import gz.transport13 as gz_transport
+except ImportError:
+    gz_image_pb2 = None
+    gz_transport = None
 
-IMAGE_QOS = QoSProfile(
-    reliability=ReliabilityPolicy.BEST_EFFORT,
-    history=HistoryPolicy.KEEP_LAST,
-    depth=1,
-)
+try:
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import Image
+    from px4_vision_offboard.ros_image import bgr_to_imgmsg
+
+    IMAGE_QOS = QoSProfile(
+        reliability=ReliabilityPolicy.BEST_EFFORT,
+        history=HistoryPolicy.KEEP_LAST,
+        depth=1,
+    )
+except ImportError:
+    rclpy = None
+    Node = object
+    Image = object
+    bgr_to_imgmsg = None
+    IMAGE_QOS = None
+
+# gz.msgs10.image_pb2.PixelFormatType values for supported RGB/Gray images
+_FMT_UNKNOWN = 0
+_FMT_L_INT8 = 1
+_FMT_RGB_INT8 = 3
+_FMT_RGBA_INT8 = 4
+_FMT_BGRA_INT8 = 5
+_FMT_BGR_INT8 = 8
+_SUPPORTED_FORMATS = frozenset({_FMT_UNKNOWN, _FMT_L_INT8, _FMT_RGB_INT8, _FMT_RGBA_INT8, _FMT_BGRA_INT8, _FMT_BGR_INT8})
+
+
+def select_camera_topic(topics: list[str], explicit_topic: str = "") -> str:
+    """Pick the best Gazebo RGB camera topic across x500_mono_cam, OakD-Lite, gimbal, etc."""
+    if explicit_topic:
+        return explicit_topic
+
+    best_score = -10**9
+    best_topic = ""
+    for topic in sorted(topics):
+        if not topic.endswith("/image"):
+            continue
+        low = topic.lower()
+        sensor_part = low.split("/sensor/", 1)[-1] if "/sensor/" in low else "/".join(low.rsplit("/", 2)[-2:])
+        if any(tok in sensor_part for tok in ("depth", "disparity")):
+            continue
+
+        score = 0
+        if "/world/" in low:
+            score += 100
+        if "imager" in sensor_part:
+            score += 50
+        elif "imx" in sensor_part:
+            score += 45
+        elif "rgb" in sensor_part or "color" in sensor_part:
+            score += 40
+        elif "fpv" in sensor_part or "front" in sensor_part or "fwd" in sensor_part:
+            score += 35
+        elif sensor_part.startswith("camera/") or sensor_part == "camera/image":
+            score += 30
+
+        if "downward" in sensor_part:
+            score -= 20
+        if "flow_camera" in sensor_part or "optical_flow" in sensor_part:
+            score -= 60
+
+        if score > best_score:
+            best_score = score
+            best_topic = topic
+    return best_topic
+
+
+def gz_image_to_bgr(
+    raw: bytes,
+    width: int,
+    height: int,
+    pixel_format_type: int = _FMT_UNKNOWN,
+) -> np.ndarray | None:
+    """Decode raw gz.msgs10.Image payload into a BGR8 numpy image, skipping non-color buffers."""
+    if width <= 0 or height <= 0 or not raw:
+        return None
+    if pixel_format_type not in _SUPPORTED_FORMATS:
+        return None
+
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    px = width * height
+    if pixel_format_type == _FMT_L_INT8 and arr.size == px:
+        return cv2.cvtColor(arr.reshape((height, width)), cv2.COLOR_GRAY2BGR)
+    if pixel_format_type == _FMT_BGR_INT8 and arr.size == px * 3:
+        return arr.reshape((height, width, 3)).copy()
+    if pixel_format_type in (_FMT_RGB_INT8, _FMT_UNKNOWN) and arr.size == px * 3:
+        return cv2.cvtColor(arr.reshape((height, width, 3)), cv2.COLOR_RGB2BGR)
+    if pixel_format_type in (_FMT_RGBA_INT8, _FMT_UNKNOWN) and arr.size == px * 4:
+        return cv2.cvtColor(arr.reshape((height, width, 4)), cv2.COLOR_RGBA2BGR)
+    if pixel_format_type == _FMT_BGRA_INT8 and arr.size == px * 4:
+        return cv2.cvtColor(arr.reshape((height, width, 4)), cv2.COLOR_BGRA2BGR)
+    return None
 
 
 class GzCameraNode(Node):
@@ -40,7 +128,7 @@ class GzCameraNode(Node):
         self.gz_node = gz_transport.Node()
 
         self._lock = threading.Lock()
-        self._latest_raw: tuple[int, int, bytes] | None = None
+        self._latest_raw: tuple[int, int, int, bytes] | None = None
         self._has_new = False
         self._last_rx_ts = 0.0
         self._subscribed_topic = ""
@@ -51,12 +139,7 @@ class GzCameraNode(Node):
         self.get_logger().info(f"GzCameraNode ready (pub -> {self.topic} @ {pub_hz:.0f} Hz)")
 
     def _discover_image_topic_once(self) -> str:
-        if self.gz_topic:
-            return self.gz_topic
-        for t in self.gz_node.topic_list():
-            if t.endswith("/image") and "/world/" in t and "imager" in t:
-                return t
-        return ""
+        return select_camera_topic(list(self.gz_node.topic_list()), self.gz_topic)
 
     def _try_subscribe(self) -> None:
         candidate = self._discover_image_topic_once()
@@ -87,10 +170,11 @@ class GzCameraNode(Node):
     def _on_gz_image(self, msg: gz_image_pb2.Image) -> None:
         w = int(msg.width)
         h = int(msg.height)
-        if w <= 0 or h <= 0 or not msg.data:
+        fmt = int(getattr(msg, "pixel_format_type", _FMT_UNKNOWN))
+        if w <= 0 or h <= 0 or not msg.data or fmt not in _SUPPORTED_FORMATS:
             return
         with self._lock:
-            self._latest_raw = (w, h, msg.data)
+            self._latest_raw = (w, h, fmt, msg.data)
             self._has_new = True
             self._last_rx_ts = time.monotonic()
 
@@ -100,15 +184,11 @@ class GzCameraNode(Node):
         with self._lock:
             if not self._has_new or self._latest_raw is None:
                 return
-            w, h, raw = self._latest_raw
+            w, h, fmt, raw = self._latest_raw
             self._has_new = False
 
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        if arr.size == h * w * 3:
-            bgr = cv2.cvtColor(arr.reshape((h, w, 3)), cv2.COLOR_RGB2BGR)
-        elif arr.size == h * w * 4:
-            bgr = cv2.cvtColor(arr.reshape((h, w, 4)), cv2.COLOR_RGBA2BGR)
-        else:
+        bgr = gz_image_to_bgr(raw, w, h, fmt)
+        if bgr is None:
             return
 
         ros_msg = bgr_to_imgmsg(
@@ -120,6 +200,8 @@ class GzCameraNode(Node):
 
 
 def main(args=None) -> None:
+    if rclpy is None or gz_transport is None or gz_image_pb2 is None:
+        return
     rclpy.init(args=args)
     node = GzCameraNode()
     try:
