@@ -188,7 +188,7 @@ class PersonTracker:
 
     def __init__(
         self,
-        ema_alpha: float = 0.65,
+        ema_alpha: float = 0.78,
         acquire_frames: int = 2,
         reacquire_iou: float = 0.15,
     ) -> None:
@@ -262,6 +262,8 @@ class PersonTracker:
             best_det = None
             prev_cx = 0.5 * (self._box[0] + self._box[2])
             prev_cy = 0.5 * (self._box[1] + self._box[3])
+            since_seen = (now - self._last_seen_ts) if self._last_seen_ts > 0.0 else 0.0
+            max_dist = 0.45 if since_seen > 0.35 else 0.25
             best_dist = float("inf")
             for d in detections:
                 val = _iou(self._box, (d.x1, d.y1, d.x2, d.y2))
@@ -269,7 +271,7 @@ class PersonTracker:
                 if val >= self.reacquire_iou and val > best_iou:
                     best_iou = val
                     best_det = d
-                elif best_det is None and dist < 0.25 and dist < best_dist:
+                elif best_det is None and dist < max_dist and dist < best_dist:
                     best_dist = dist
                     best_det = d
             chosen = best_det
@@ -290,7 +292,8 @@ class PersonTracker:
 
         if chosen is not None:
             raw_box = (chosen.x1, chosen.y1, chosen.x2, chosen.y2)
-            if self._box is None:
+            since_seen = (now - self._last_seen_ts) if self._last_seen_ts > 0.0 else 0.0
+            if self._box is None or since_seen > 0.35 or _iou(self._box, raw_box) < 0.12:
                 self._box = raw_box
             else:
                 a = self.ema_alpha
@@ -316,8 +319,8 @@ class PersonTracker:
             )
 
         lost_s = (now - self._last_seen_ts) if self._last_seen_ts > 0.0 else 999.0
-        # If auto-locked and lost for a long time, allow re-locking onto any new detection
-        if not self._locked_manual and lost_s > 6.0:
+        # If auto-locked and lost for a couple seconds, allow re-locking onto any new detection
+        if not self._locked_manual and lost_s > 2.5:
             self._box = None
         if self._locked_manual and lost_s > 12.0:
             self._locked_manual = False

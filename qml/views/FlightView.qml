@@ -130,6 +130,10 @@ Item {
         anchors.fill: parent
         topInset: root.topInset
         link: root.link
+        videoX: (root.showVideo && videoImg.paintedWidth > 0) ? (videoImg.width - videoImg.paintedWidth) * 0.5 : 0
+        videoY: (root.showVideo && videoImg.paintedHeight > 0) ? (videoImg.height - videoImg.paintedHeight) * 0.5 : 0
+        videoW: (root.showVideo && videoImg.paintedWidth > 0) ? videoImg.paintedWidth : width
+        videoH: (root.showVideo && videoImg.paintedHeight > 0) ? videoImg.paintedHeight : height
         onOpenFull3DMap: root.openMap()
     }
 

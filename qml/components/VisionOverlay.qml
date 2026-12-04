@@ -11,6 +11,10 @@ Item {
     property real topInset: Token.dimension_hud_topBarHeight
     property bool link: false
     property bool expanded3D: false
+    property real videoX: 0
+    property real videoY: 0
+    property real videoW: width
+    property real videoH: height
     signal openFull3DMap()
 
     readonly property bool hasVision: typeof Vision !== "undefined" && Vision !== null
@@ -38,7 +42,10 @@ Item {
     Item {
         id: gestureSurface
         objectName: "visionGestureSurface"
-        anchors.fill: parent
+        x: root.videoW > 0 ? root.videoX : 0
+        y: root.videoH > 0 ? root.videoY : 0
+        width: root.videoW > 0 ? root.videoW : parent.width
+        height: root.videoH > 0 ? root.videoH : parent.height
         visible: root.activeMode
 
         property real pressX: 0

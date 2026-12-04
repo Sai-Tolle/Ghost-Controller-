@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 import rclpy
 from px4_msgs.msg import TrajectorySetpoint
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
@@ -53,7 +55,7 @@ class PersonTrackNode(Node):
         # Parameters
         self.declare_parameter("camera_topic", "/camera/image_raw")
         self.declare_parameter("model_path", DEFAULT_YOLO_MODEL)
-        self.declare_parameter("conf_thresh", 0.35)
+        self.declare_parameter("conf_thresh", 0.30)
         self.declare_parameter("target_alt_m", 2.2)
         self.declare_parameter("min_alt_m", 1.2)
         self.declare_parameter("max_alt_m", 4.0)
@@ -62,11 +64,11 @@ class PersonTrackNode(Node):
         self.declare_parameter("kp_yaw", 1.1)
         self.declare_parameter("kd_yaw", 0.15)
         self.declare_parameter("max_yawspeed", 0.60)
-        self.declare_parameter("kp_fwd", 3.5)
+        self.declare_parameter("kp_fwd", 5.0)
         self.declare_parameter("max_fwd_speed", 1.5)
         self.declare_parameter("max_back_speed", 1.0)
         self.declare_parameter("kp_z", 1.2)
-        self.declare_parameter("lost_grace_s", 1.0)
+        self.declare_parameter("lost_grace_s", 1.8)
         self.declare_parameter("search_yawspeed", 0.35)
         self.declare_parameter("auto_engage", False)
         self.declare_parameter("external_mode_ctrl", False)
@@ -107,6 +109,7 @@ class PersonTrackNode(Node):
         self._latest_bgr: Optional[np.ndarray] = None
         self._latest_frame_ts: float = 0.0
         self._latest_dets: list[PersonDetection] = []
+        self._infer_wh: tuple[int, int] = (640, 480)
         self._latest_track: TrackState = TrackState(
             active=False, box=None, conf=0.0, cx_norm=0.5, cy_norm=0.5,
             h_norm=0.0, last_seen_cx_norm=0.5, lost_s=999.0, locked_manual=False
@@ -132,7 +135,11 @@ class PersonTrackNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
-        self.create_subscription(Image, self.camera_topic, self._on_image, img_qos)
+        self._cam_cb_group = MutuallyExclusiveCallbackGroup()
+        self._timer_cb_group = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(
+            Image, self.camera_topic, self._on_image, img_qos, callback_group=self._cam_cb_group
+        )
         self.create_subscription(Bool, "/vision/person_track/enable", self._on_enable, 10)
         self.create_subscription(String, "/vision/person_track/gesture", self._on_gesture, 10)
         self.debug_img_pub = self.create_publisher(Image, "/vision/person_track/image", img_qos)
@@ -142,7 +149,7 @@ class PersonTrackNode(Node):
         self._infer_thread = threading.Thread(target=self._inference_loop, daemon=True)
         self._infer_thread.start()
 
-        self.ctrl_timer = self.create_timer(0.05, self._control_tick)  # 20 Hz
+        self.ctrl_timer = self.create_timer(0.05, self._control_tick, callback_group=self._timer_cb_group)  # 20 Hz
         self.get_logger().info(
             f"PersonTrackNode ready: camera={self.camera_topic}, model={model_path}, "
             f"target_alt={self.target_alt_m:.1f}m, auto_engage={self.auto_engage}"
@@ -218,6 +225,7 @@ class PersonTrackNode(Node):
                 self._latest_track = track
                 self._latest_annotated = annotated
                 self._infer_ms = infer_ms
+                self._infer_wh = (w, h)
 
             try:
                 out_msg = bgr_to_imgmsg(annotated, frame_id="camera_link")
@@ -323,7 +331,7 @@ class PersonTrackNode(Node):
             infer_ms = self._infer_ms
             dets_snap = list(self._latest_dets)
             det_count = len(dets_snap)
-            fh, fw = self._latest_bgr.shape[:2] if self._latest_bgr is not None else (480, 640)
+            fw, fh = self._infer_wh
 
         if self._enabled:
             v_fwd, v_right, yawspeed, label = self._compute_velocity_cmd(track, frame_age_s)
@@ -464,11 +472,14 @@ class PersonTrackNode(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = PersonTrackNode()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

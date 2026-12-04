@@ -14,9 +14,10 @@ from geometry_msgs.msg import Twist
 import numpy as np
 from px4_msgs.msg import TrajectorySetpoint
 import rclpy
-from rclpy.executors import ExternalShutdownException
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, PointCloud2
 from std_msgs.msg import Bool, String
 
@@ -60,7 +61,7 @@ class DepthExplorerNode(Node):
         self.declare_parameter("resume_dist_m", 1.75)
         self.declare_parameter("explore_yaw_rate", 0.48)
         self.declare_parameter("manual_collision_guard", True)
-        self.declare_parameter("voxel_size_m", 0.14)
+        self.declare_parameter("voxel_size_m", 0.08)
         self.declare_parameter("map_update_hz", 3.0)
         self.declare_parameter("save_map_path", "/tmp/depth_map.ply")
         self.declare_parameter("save_dir", "")
@@ -105,8 +106,12 @@ class DepthExplorerNode(Node):
         self._pred_lock = threading.Lock()
         self._latest_pred: Optional[DepthPrediction] = None
         self._latest_pred_bgr: Optional[np.ndarray] = None
+        self._latest_pred_ts = 0.0
         self._last_map_ts = 0.0
         self._map_lock = threading.Lock()
+        self._hud_xyz = np.zeros((0, 3), dtype=np.float32)
+        self._hud_traj: list[tuple[float, float, float]] = []
+        self._hud_vox_cnt = 0
 
         # Operator teleop & gesture state
         self._teleop_fwd = 0.0
@@ -139,7 +144,19 @@ class DepthExplorerNode(Node):
             history=HistoryPolicy.KEEP_LAST,
             depth=1,
         )
-        self.create_subscription(Image, cam_topic, self._on_image, cam_qos)
+        profile_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+        self._cam_cb_group = MutuallyExclusiveCallbackGroup()
+        self._timer_cb_group = MutuallyExclusiveCallbackGroup()
+        self._cloud_cb_group = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(
+            Image, cam_topic, self._on_image, cam_qos, callback_group=self._cam_cb_group
+        )
+        self.create_subscription(String, "/camera/profile", self._on_camera_profile, profile_qos)
         self.create_subscription(Bool, "/vision/depth/enable", self._on_enable, 10)
         self.create_subscription(String, "/vision/depth/submode", self._on_submode, 10)
         self.create_subscription(Twist, "/vision/depth/teleop", self._on_teleop, 10)
@@ -153,9 +170,9 @@ class DepthExplorerNode(Node):
         self._worker_thread = threading.Thread(target=self._infer_worker, daemon=True)
         self._worker_thread.start()
 
-        self.create_timer(0.05, self._control_tick)   # 20 Hz PX4 offboard loop
-        self.create_timer(0.20, self._status_tick)    # 5 Hz status + preview
-        self.create_timer(0.65, self._cloud_tick)     # ~1.5 Hz PointCloud2 + GUI
+        self.create_timer(0.05, self._control_tick, callback_group=self._timer_cb_group)
+        self.create_timer(0.20, self._status_tick, callback_group=self._timer_cb_group)
+        self.create_timer(0.65, self._cloud_tick, callback_group=self._cloud_cb_group)
 
         if self.show_gui:
             self._gui_drag_start: Optional[tuple[int, int]] = None
@@ -165,6 +182,24 @@ class DepthExplorerNode(Node):
         self.get_logger().info(
             f"DepthExplorerNode ready: model={model_path}, submode={self.submode}, "
             f"target_alt={self.target_alt_m:.2f}m, save_map={self.save_map_path}"
+        )
+
+    def _on_camera_profile(self, msg: String) -> None:
+        try:
+            p = json.loads(msg.data)
+            hfov = float(p.get("hfov_rad", 1.5708))
+            pitch = float(p.get("pitch_rad", 0.18))
+            aspect = float(p.get("aspect_ratio", 0.75))
+            offset = p.get("offset_frd", [0.16, 0.0, -0.04])
+        except Exception:
+            return
+        with self._map_lock:
+            self.estimator.configure_camera(
+                hfov, pitch, aspect_ratio=aspect, cam_offset_frd=offset
+            )
+            self.voxel_map.configure_camera(hfov, pitch, offset, aspect_ratio=aspect)
+        self.get_logger().info(
+            f"Configured camera profile: hfov={hfov:.3f}rad pitch={pitch:.3f}rad offset={offset}"
         )
 
     def _on_image(self, msg: Image) -> None:
@@ -350,17 +385,27 @@ class DepthExplorerNode(Node):
             last_seq = seq
 
             alt = pose[2] if pose is not None else self.px4.altitude_agl
-            pred = self.estimator.estimate(bgr, altitude_agl=alt)
+            q_ned = pose[1] if pose is not None else None
+            pred = self.estimator.estimate(bgr, altitude_agl=alt, q_ned=q_ned)
+            now_pred = time.monotonic()
             with self._pred_lock:
                 self._latest_pred = pred
                 self._latest_pred_bgr = bgr
+                self._latest_pred_ts = now_pred
 
             now = time.monotonic()
             if pose is not None and (now - self._last_map_ts) >= self.map_update_period_s:
                 pos_ned, q_ned, agl = pose
                 if agl >= 0.25 or len(self.voxel_map) < 500:
                     with self._map_lock:
-                        self.voxel_map.integrate(bgr, pred.depth_m, pos_ned, q_ned)
+                        self.voxel_map.integrate(
+                            bgr,
+                            pred.depth_m,
+                            pos_ned,
+                            q_ned,
+                            valid_mask=pred.valid_mask,
+                        )
+                        self._hud_vox_cnt = len(self.voxel_map)
                     self._last_map_ts = now
 
     def _compute_explore_cmd(self, pred: DepthPrediction) -> tuple[float, float, float]:
@@ -376,7 +421,7 @@ class DepthExplorerNode(Node):
 
         blocked_metric = center < self.stop_dist_m or front_min < 0.85 * self.stop_dist_m
         blocked_close = max(sc["center"], sc["left"], sc["right"]) > 0.74
-        wing_too_close = side_min < 0.85 or max(sc["far_left"], sc["far_right"]) > 0.78
+        wing_too_close = side_min < 1.05 or max(sc["far_left"], sc["far_right"]) > 0.75
 
         if not self._turning_obstacle:
             if blocked_metric or blocked_close:
@@ -387,30 +432,30 @@ class DepthExplorerNode(Node):
                 self._turning_obstacle = False
 
         if self._turning_obstacle:
-            v_fwd = -0.12 if (center < 0.80 or sc["center"] > 0.82) else 0.0
+            v_fwd = -0.10 if (center < 0.80 or sc["center"] > 0.82) else 0.0
             yaw_rate = self._turn_bias_sign * self.explore_yaw_rate
-            v_lat = self._turn_bias_sign * 0.18
-            return v_fwd, v_lat, yaw_rate
+            return v_fwd, 0.0, yaw_rate
 
         if wing_too_close:
+            # Rotate in place away from near obstacle; avoid blind sideways drift
+            # into pillars or walls outside the forward camera FOV.
             away_sign = 1.0 if right_avg >= left_avg else -1.0
-            self._smooth_yaw_rate = 0.5 * self._smooth_yaw_rate + 0.5 * (away_sign * 0.25)
-            self._smooth_v_lat = 0.5 * self._smooth_v_lat + 0.5 * (away_sign * 0.22)
-            return 0.0, self._smooth_v_lat, self._smooth_yaw_rate
+            self._smooth_yaw_rate = 0.5 * self._smooth_yaw_rate + 0.5 * (away_sign * 0.34)
+            self._smooth_v_lat = 0.0
+            return 0.0, 0.0, self._smooth_yaw_rate
 
-        # Gentle damped centering tuned for ~4 Hz CPU depth updates (prevents pinballing)
+        # Coordinated forward + yaw centering (no blind lateral slide in clutter)
         asym = (right_avg - left_avg) / max(right_avg + left_avg, 0.5)
         c_asym = (sc["far_left"] + 0.7 * sc["left"]) - (sc["far_right"] + 0.7 * sc["right"])
-        raw_yaw = _clamp(0.55 * asym + 0.28 * c_asym, -0.25, 0.25)
-        raw_lat = _clamp(0.24 * asym + 0.16 * c_asym, -0.20, 0.20)
-        self._smooth_yaw_rate = 0.55 * self._smooth_yaw_rate + 0.45 * raw_yaw
-        self._smooth_v_lat = 0.55 * self._smooth_v_lat + 0.45 * raw_lat
+        raw_yaw = _clamp(0.60 * asym + 0.30 * c_asym, -0.34, 0.34)
+        self._smooth_yaw_rate = 0.50 * self._smooth_yaw_rate + 0.50 * raw_yaw
+        self._smooth_v_lat = 0.0
 
-        v_fwd = _clamp(0.32 * (center - 0.95), 0.18, min(self.max_fwd_speed, 0.42))
-        turn_scale = max(0.35, 1.0 - abs(self._smooth_yaw_rate) / 0.35)
-        side_scale = _clamp((side_min - 0.85) / 1.00, 0.35, 1.0)
+        v_fwd = _clamp(0.32 * (center - 0.95), 0.16, min(self.max_fwd_speed, 0.42))
+        turn_scale = max(0.30, 1.0 - abs(self._smooth_yaw_rate) / 0.36)
+        side_scale = _clamp((side_min - 1.15) / 0.95, 0.25, 1.0)
         v_fwd *= min(turn_scale, side_scale)
-        return v_fwd, self._smooth_v_lat, self._smooth_yaw_rate
+        return v_fwd, 0.0, self._smooth_yaw_rate
 
     def _publish_sp(
         self, vx_ned: float, vy_ned: float, vz_ned: float, yawspeed: float, yaw: Optional[float]
@@ -478,6 +523,7 @@ class DepthExplorerNode(Node):
 
         with self._pred_lock:
             pred = self._latest_pred
+            pred_age = now - self._latest_pred_ts if self._latest_pred_ts > 0.0 else 999.0
 
         v_fwd = 0.0
         v_lat = 0.0
@@ -494,19 +540,30 @@ class DepthExplorerNode(Node):
                         self.min_alt_m,
                         self.max_alt_m,
                     )
-                if self.manual_collision_guard and pred is not None and v_fwd > 0.0:
-                    c = min(
-                        pred.sectors_m["left"],
-                        pred.sectors_m["center"],
-                        pred.sectors_m["right"],
-                    )
-                    if c < 0.85:
+                if self.manual_collision_guard:
+                    if pred is None or pred_age > 1.5:
                         v_fwd = 0.0
-                    elif c < self.stop_dist_m:
-                        v_fwd *= (c - 0.85) / max(self.stop_dist_m - 0.85, 0.1)
+                        v_lat = 0.0
+                    else:
+                        sm = pred.sectors_m
+                        sc = pred.sector_closeness
+                        front_min = min(sm["left"], sm["center"], sm["right"])
+                        side_min = min(sm["far_left"], sm["far_right"])
+                        front_close = max(sc["left"], sc["center"], sc["right"])
+                        left_min = min(sm["far_left"], sm["left"])
+                        right_min = min(sm["far_right"], sm["right"])
+                        if v_fwd > 0.0:
+                            if front_min < 1.15 or side_min < 0.95 or front_close > 0.76:
+                                v_fwd = 0.0
+                            elif front_min < 1.65:
+                                v_fwd *= (front_min - 1.15) / 0.50
+                        if v_lat < 0.0 and left_min < 1.25:
+                            v_lat = 0.0
+                        elif v_lat > 0.0 and right_min < 1.25:
+                            v_lat = 0.0
 
         elif self.submode == "EXPLORE":
-            if pred is not None:
+            if pred is not None and pred_age <= 1.5:
                 v_fwd, v_lat, yaw_rate = self._compute_explore_cmd(pred)
 
         elif self.submode == "GESTURE":
@@ -580,14 +637,10 @@ class DepthExplorerNode(Node):
                     1,
                 )
 
-        # Mini top-down 2D map inset (bottom-right above sector bars)
-        with self._map_lock:
-            vox_cnt = len(self.voxel_map)
-            if vox_cnt > 0:
-                xyz, _ = self.voxel_map.get_points_and_colors(max_points=2500)
-                traj = list(self.voxel_map.trajectory_enu[-200:])
-            else:
-                xyz, traj = np.zeros((0, 3), dtype=np.float32), []
+        # Mini top-down 2D map inset from cached _cloud_tick snapshot (no heavy voxel copy at 5 Hz)
+        vox_cnt = self._hud_vox_cnt
+        xyz = self._hud_xyz
+        traj = self._hud_traj
         mx, my, ms = w - 148, 168, 140
         cv2.rectangle(canvas, (mx, my), (mx + ms, my + ms), (25, 25, 25), -1)
         cv2.rectangle(canvas, (mx, my), (mx + ms, my + ms), (180, 180, 180), 1)
@@ -654,7 +707,14 @@ class DepthExplorerNode(Node):
 
             if bgr is not None:
                 hud = self._render_hud(bgr, pred)
-                self.preview_pub.publish(bgr_to_imgmsg(hud, frame_id="camera_link"))
+                hh, hw = hud.shape[:2]
+                if hw > 640:
+                    hud_pub = cv2.resize(
+                        hud, (640, max(1, int(round(640.0 * hh / hw)))), interpolation=cv2.INTER_AREA
+                    )
+                else:
+                    hud_pub = hud
+                self.preview_pub.publish(bgr_to_imgmsg(hud_pub, frame_id="camera_link"))
                 if self.save_dir is not None and (time.monotonic() - self._last_frame_save_ts) >= 2.0:
                     self._last_frame_save_ts = time.monotonic()
                     self._last_saved_idx += 1
@@ -699,9 +759,15 @@ class DepthExplorerNode(Node):
         if self._stop_evt.is_set() or not rclpy.ok():
             return
         with self._map_lock:
-            if len(self.voxel_map) == 0:
+            n_vox = len(self.voxel_map)
+            if n_vox == 0:
                 return
+            xyz_snap, _ = self.voxel_map.get_points_and_colors(max_points=2500)
+            traj_snap = list(self.voxel_map.trajectory_enu[-200:])
             pc2 = self.voxel_map.to_pointcloud2(self.get_clock().now().to_msg(), frame_id="map")
+        self._hud_xyz = xyz_snap
+        self._hud_traj = traj_snap
+        self._hud_vox_cnt = n_vox
         self.cloud_pub.publish(pc2)
 
     def shutdown(self) -> None:
@@ -720,11 +786,14 @@ class DepthExplorerNode(Node):
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = DepthExplorerNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        executor.shutdown()
         node.shutdown()
         node.destroy_node()
         if rclpy.ok():

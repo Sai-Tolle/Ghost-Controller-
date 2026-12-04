@@ -31,6 +31,9 @@ Rectangle {
 
     onPointsChanged: canvas3d.requestPaint()
     onTrailChanged: canvas3d.requestPaint()
+    onAzimuthDegChanged: canvas3d.requestPaint()
+    onElevationDegChanged: canvas3d.requestPaint()
+    onPxPerMChanged: canvas3d.requestPaint()
     onVehEChanged: if (followVehicle) canvas3d.requestPaint()
     onVehNChanged: if (followVehicle) canvas3d.requestPaint()
     onWidthChanged: canvas3d.requestPaint()
@@ -110,23 +113,31 @@ Rectangle {
                 ctx.beginPath(); ctx.moveTo(q1.x, q1.y); ctx.lineTo(q2.x, q2.y); ctx.stroke()
             }
 
-            // Render subsampled live 3D map voxels
+            // Render subsampled live 3D map voxels sorted back-to-front by camera depth
             var pts = root.points
             if (pts && pts.length > 0) {
-                var step = pts.length > 1400 ? Math.ceil(pts.length / 1400) : 1
+                var step = pts.length > 2000 ? Math.ceil(pts.length / 2000) : 1
+                var projected = []
                 for (var i = 0; i < pts.length; i += step) {
                     var pt = pts[i]
                     if (!pt || pt.length < 3) continue
                     var sp = proj(Number(pt[0]), Number(pt[1]), Number(pt[2]))
                     if (sp.x < -8 || sp.x > w + 8 || sp.y < -8 || sp.y > h + 8) continue
-                    if (pt.length >= 6) {
-                        ctx.fillStyle = "rgb(" + pt[3] + "," + pt[4] + "," + pt[5] + ")"
+                    sp.pt = pt
+                    projected.push(sp)
+                }
+                projected.sort(function(a, b) { return b.depth - a.depth })
+                for (var j = 0; j < projected.length; ++j) {
+                    var p = projected[j]
+                    var q = p.pt
+                    if (q.length >= 6) {
+                        ctx.fillStyle = "rgb(" + q[3] + "," + q[4] + "," + q[5] + ")"
                     } else {
-                        var hTone = Math.max(0, Math.min(255, Math.round((Number(pt[2]) + 0.5) * 70)))
+                        var hTone = Math.max(0, Math.min(255, Math.round((Number(q[2]) + 0.5) * 70)))
                         ctx.fillStyle = "rgb(" + hTone + ",210,255)"
                     }
-                    var sz = sp.size
-                    ctx.fillRect(sp.x - sz * 0.5, sp.y - sz * 0.5, sz, sz)
+                    var sz = p.size
+                    ctx.fillRect(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz)
                 }
             }
 

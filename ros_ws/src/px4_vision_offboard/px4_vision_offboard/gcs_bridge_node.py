@@ -75,7 +75,7 @@ class GcsBridgeNode(Node):
         self.declare_parameter("mjpeg_port", 14662)
         self.declare_parameter("cam_port", 14663)
         self.declare_parameter("gcs_cam_fallback_timeout_s", 1.5)
-        self.declare_parameter("max_udp_points", 900)
+        self.declare_parameter("max_udp_points", 1600)
 
         self.cmd_port = int(self.get_parameter("cmd_port").value)
         self.telemetry_port = int(self.get_parameter("telemetry_port").value)
@@ -224,8 +224,26 @@ class GcsBridgeNode(Node):
         n = len(arr)
         if n == 0:
             return
-        step = max(1, n // self.max_udp_points)
-        sub = arr[::step][: self.max_udp_points]
+        cap = self.max_udp_points
+        if n > cap:
+            # Prioritize architectural structures (Z >= 0.22 m) over ground clutter
+            struct_mask = arr[:, 2] >= 0.22
+            arr_s = arr[struct_mask]
+            arr_f = arr[~struct_mask]
+            s_cap = min(len(arr_s), int(cap * 0.78))
+            f_cap = min(len(arr_f), cap - s_cap)
+            if f_cap < (cap - s_cap) and len(arr_s) > s_cap:
+                s_cap = min(len(arr_s), cap - f_cap)
+            parts = []
+            if s_cap > 0:
+                step_s = max(1, len(arr_s) // s_cap)
+                parts.append(arr_s[::step_s][:s_cap])
+            if f_cap > 0:
+                step_f = max(1, len(arr_f) // f_cap)
+                parts.append(arr_f[::step_f][:f_cap])
+            sub = np.vstack(parts) if parts else arr[:cap]
+        else:
+            sub = arr
         rgb_u32 = sub[:, 3].copy().view(np.uint32)
         rs = ((rgb_u32 >> 16) & 0xFF).astype(np.int32)
         gs = ((rgb_u32 >> 8) & 0xFF).astype(np.int32)
