@@ -18,6 +18,7 @@ Item {
     signal openFull3DMap()
 
     readonly property bool hasVision: typeof Vision !== "undefined" && Vision !== null
+    visible: hasVision
     readonly property string vMode: hasVision ? Vision.visionMode : "off"
     readonly property bool activeMode: vMode !== "off"
     readonly property bool gesturesOn: activeMode && hasVision && Vision.gesturesArmed

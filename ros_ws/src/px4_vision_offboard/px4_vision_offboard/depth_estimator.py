@@ -10,11 +10,11 @@ from typing import Optional
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 from sensor_msgs.msg import PointCloud2, PointField
 
-_WS_ROOT = Path(os.environ.get("PX4_VISION_WS", str(Path.home() / "px4_vision_ws")))
-DEFAULT_DEPTH_ONNX = _WS_ROOT / "models" / "depth_anything_v2_vits_252.onnx"
+from .ort_utils import create_ort_session, resolve_vision_model
+
+DEFAULT_DEPTH_ONNX = resolve_vision_model("depth_anything_v2_vits_252.onnx")
 SECTOR_NAMES = ("far_left", "left", "center", "right", "far_right")
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -71,17 +71,15 @@ class OnnxDepthEstimator:
         self.min_range_m = float(min_range_m)
         self.max_range_m = float(max_range_m)
 
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = int(num_threads)
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self.session = ort.InferenceSession(
-            str(self.model_path), sess_options=so, providers=["CPUExecutionProvider"]
+        self.session, self.active_provider = create_ort_session(
+            self.model_path, num_threads=num_threads, allow_spinning=False
         )
         self.input_name = self.session.get_inputs()[0].name
         self.output_name = self.session.get_outputs()[0].name
 
         self._affine_a: float = 0.21
         self._affine_b: float = 0.04
+        self._affine_calibrated: bool = False
         self._scale_factor: float = 4.4
         self._ray_x: np.ndarray
         self._ray_y: np.ndarray
@@ -233,8 +231,13 @@ class OnnxDepthEstimator:
             fitted = self._fit_affine_floor(pred, float(altitude_agl), q_ned=q_ned)
             if fitted is not None:
                 a_obs, b_obs = fitted
-                self._affine_a = 0.80 * self._affine_a + 0.20 * a_obs
-                self._affine_b = 0.80 * self._affine_b + 0.20 * b_obs
+                if not self._affine_calibrated:
+                    self._affine_a = float(a_obs)
+                    self._affine_b = float(b_obs)
+                    self._affine_calibrated = True
+                else:
+                    self._affine_a = 0.75 * self._affine_a + 0.25 * a_obs
+                    self._affine_b = 0.75 * self._affine_b + 0.25 * b_obs
                 self._scale_factor = float(1.0 / max(self._affine_a, 0.05))
                 scale_src = "affine_floor"
 

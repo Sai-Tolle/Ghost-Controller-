@@ -18,11 +18,19 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 
+_MANAGED_ROOT = Path.home() / ".local" / "share" / "GhostHandler"
+_MANAGED_ENV = _MANAGED_ROOT / "vision-env"
+_MANAGED_MAMBA = _MANAGED_ROOT / "bin" / "micromamba"
+_MANAGED_WS = _MANAGED_ROOT / "ros_ws"
+
+
 def _resolve_vision_ws() -> Path:
     env_ws = os.environ.get("PX4_VISION_WS", "").strip()
     if env_ws:
         return Path(env_ws)
     candidates: list[Path] = []
+    if (_MANAGED_ENV / "conda-meta").is_dir() and (_MANAGED_WS / "install" / "local_setup.bash").exists():
+        candidates.append(_MANAGED_WS)
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         candidates.append(Path(meipass) / "ros_ws")
@@ -36,7 +44,7 @@ def _resolve_vision_ws() -> Path:
 
 
 VISION_WS = _resolve_vision_ws()
-DEFAULT_MAPS_DIR = Path.home() / ".local" / "share" / "GhostHandler" / "maps"
+DEFAULT_MAPS_DIR = _MANAGED_ROOT / "maps"
 
 _CMD_PORT = int(os.environ.get("GH_VISION_CMD_PORT", "14660"))
 _TM_PORT = int(os.environ.get("GH_VISION_TM_PORT", "14661"))
@@ -501,7 +509,7 @@ class VisionController(QObject):
                 not (self._connected or self._stack_running or self._external_bridge_alive())
                 and os.environ.get("GH_VISION_AUTOSTART", "1") != "0"
             ):
-                self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "gz"), 1.5)
+                self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "auto"), 1.5)
             self._sync_vision_video(with_depth_pip=True)
         else:
             if self._video is not None and self._video.pipUrl == self.depthPreviewUrl:
@@ -511,7 +519,7 @@ class VisionController(QObject):
                     not (self._connected or self._stack_running or self._external_bridge_alive())
                     and os.environ.get("GH_VISION_AUTOSTART", "1") != "0"
                 ):
-                    self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "gz"), 2.0)
+                    self.launchUnifiedStack(os.environ.get("GH_VISION_CAMERA", "auto"), 2.0)
                 self._sync_vision_video(with_depth_pip=False)
         self.stateChanged.emit()
 
@@ -526,7 +534,7 @@ class VisionController(QObject):
             and os.environ.get("GH_VISION_AUTOSTART", "1") != "0"
         ):
             self.launchUnifiedStack(
-                os.environ.get("GH_VISION_CAMERA", "gz"),
+                os.environ.get("GH_VISION_CAMERA", "auto"),
                 1.5 if self._vision_mode == "depth" else 2.0,
             )
         if want and self._vision_mode in ("person_track", "depth"):
@@ -707,7 +715,7 @@ class VisionController(QObject):
 
     def scheduleAutoStart(self, delay_ms: int = 2000, cameraSource: str = "") -> None:
         """Schedule automatic Vision ROS 2 stack startup unless an external stack attaches first."""
-        self._autostart_camera = str(cameraSource or os.environ.get("GH_VISION_CAMERA", "gz")).strip().lower()
+        self._autostart_camera = str(cameraSource or os.environ.get("GH_VISION_CAMERA", "auto")).strip().lower()
         self._autostart_timer.start(max(100, int(delay_ms)))
 
     def _autostart_tick(self) -> None:
@@ -716,7 +724,10 @@ class VisionController(QObject):
         self.launchUnifiedStack(self._autostart_camera, 1.5)
 
     def _find_micro_xrce_agent(self) -> str | None:
-        candidates: list[Path] = []
+        candidates: list[Path] = [
+            _MANAGED_ROOT / "bin" / "MicroXRCEAgent",
+            _MANAGED_ENV / "bin" / "MicroXRCEAgent",
+        ]
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             candidates.append(Path(meipass) / "MicroXRCEAgent")
@@ -831,23 +842,57 @@ class VisionController(QObject):
         if candidates:
             self._start_uxrce_candidate(agent_bin, candidates[0])
 
+    @staticmethod
+    def _is_gz_running() -> bool:
+        try:
+            return subprocess.run(["pgrep", "-f", "gz sim"], capture_output=True).returncode == 0
+        except OSError:
+            return False
+
+    @staticmethod
+    def _resolve_ros_activation(vision_ws: Path) -> str | None:
+        """Return bash snippet that activates either the managed micromamba ROS 2 env or /opt/ros/humble."""
+        use_managed = (
+            (_MANAGED_ENV / "conda-meta").is_dir()
+            and _MANAGED_MAMBA.is_file()
+            and (vision_ws == _MANAGED_WS or not Path("/opt/ros/humble/setup.bash").exists())
+        )
+        if use_managed and (vision_ws / "install" / "local_setup.bash").exists():
+            return (
+                f'export MAMBA_ROOT_PREFIX="{_MANAGED_ROOT / "mamba"}" && '
+                f'eval "$("{_MANAGED_MAMBA}" shell hook -s bash)" && '
+                f'micromamba activate "{_MANAGED_ENV}" && '
+                f'source "{vision_ws}/install/local_setup.bash"'
+            )
+        if Path("/opt/ros/humble/setup.bash").exists() and (vision_ws / "install" / "local_setup.bash").exists():
+            return (
+                f'source /opt/ros/humble/setup.bash && '
+                f'source "{vision_ws}/install/local_setup.bash"'
+            )
+        return None
+
     @Slot(str, float)
-    def launchUnifiedStack(self, cameraSource: str = "gz", targetAlt: float = 1.5) -> None:
+    def launchUnifiedStack(self, cameraSource: str = "auto", targetAlt: float = 1.5) -> None:
         """Start MicroXRCEAgent + unified ROS 2 vision stack + px4_vision_modes."""
         self._ensure_micro_xrce_agent()
         if self._connected or self._stack_running or self._external_bridge_alive():
             return
+        vision_ws = _resolve_vision_ws()
+        ros_activate = self._resolve_ros_activation(vision_ws)
+        if ros_activate is None:
+            self.gestureFeedback.emit("Vision runtime not installed (run tools/setup_vision_env.sh)")
+            return
+
         cam_src = str(cameraSource or os.environ.get("GH_VISION_CAMERA", "auto")).strip().lower()
         if cam_src == "auto":
-            cam_src = "gz"
+            cam_src = "gz" if self._is_gz_running() else "none"
         elif cam_src not in ("gz", "rtp", "gcs", "none"):
-            cam_src = "gz"
+            cam_src = "none"
         DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         ply_out = DEFAULT_MAPS_DIR / f"depth_map_{stamp}.ply"
         launch_cmd = (
-            f"source /opt/ros/humble/setup.bash && "
-            f"source {VISION_WS}/install/local_setup.bash && "
+            f"{ros_activate} && "
             f"exec ros2 launch px4_vision_offboard vision_modes.launch.py "
             f"camera_source:={cam_src} target_alt_m:={float(targetAlt):.2f} save_map_path:={ply_out}"
         )
@@ -859,7 +904,7 @@ class VisionController(QObject):
             "ROS_DOMAIN_ID": os.environ.get("ROS_DOMAIN_ID", "0"),
             "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python",
             "DISPLAY": os.environ.get("DISPLAY", ":0"),
-            "PX4_VISION_WS": str(VISION_WS),
+            "PX4_VISION_WS": str(vision_ws),
         }
         for key in (
             "GZ_PARTITION",
@@ -870,6 +915,10 @@ class VisionController(QObject):
             "ROS_DISCOVERY_SERVER",
             "CYCLONEDDS_URI",
             "FASTRTPS_DEFAULT_PROFILES_FILE",
+            "GH_ONNX_PROVIDERS",
+            "GH_CAM_HFOV_RAD",
+            "GH_CAM_PITCH_RAD",
+            "GH_CAM_OFFSET_FRD",
         ):
             if key in os.environ:
                 clean_env[key] = os.environ[key]

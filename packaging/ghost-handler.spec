@@ -31,14 +31,19 @@ def _ros_ws_datas():
     if WINDOWS:
         return []
     out = []
-    for sub in ("install", "models"):
+    for sub in ("src", "install", "models"):
         root = APP_ROOT / "ros_ws" / sub
         if not root.exists():
             continue
         for path in root.rglob("*"):
-            if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            if not path.is_file() or any(p in path.parts for p in ("__pycache__", ".git", "build", "install", "log")):
+                continue
+            if path.suffix == ".pyc":
                 continue
             out.append((str(path), str(path.parent.relative_to(APP_ROOT))))
+    setup_sh = APP_ROOT / "tools" / "setup_vision_env.sh"
+    if setup_sh.is_file():
+        out.append((str(setup_sh), "tools"))
     return out
 
 

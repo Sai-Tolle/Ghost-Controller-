@@ -128,6 +128,7 @@ Item {
     VisionOverlay {
         id: visionOverlay
         anchors.fill: parent
+        visible: typeof Vision !== "undefined" && Vision !== null
         topInset: root.topInset
         link: root.link
         videoX: (root.showVideo && videoImg.paintedWidth > 0) ? (videoImg.width - videoImg.paintedWidth) * 0.5 : 0

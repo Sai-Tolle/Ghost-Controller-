@@ -1,6 +1,7 @@
 """Pure-NumPy conversion between OpenCV BGR images and sensor_msgs/msg/Image (no cv_bridge/NumPy-1.x ABI issues)."""
 from __future__ import annotations
 
+import array
 import numpy as np
 from sensor_msgs.msg import Image
 
@@ -18,7 +19,9 @@ def bgr_to_imgmsg(bgr: np.ndarray, frame_id: str = "camera_link", stamp=None) ->
     msg.encoding = "bgr8"
     msg.is_bigendian = 0
     msg.step = int(w * 3)
-    msg.data = bgr.tobytes()
+    buf = array.array("B")
+    buf.frombytes(bgr.tobytes())
+    msg.data = buf
     return msg
 
 

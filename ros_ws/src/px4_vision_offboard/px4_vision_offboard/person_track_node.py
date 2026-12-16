@@ -152,10 +152,13 @@ class PersonTrackNode(Node):
         self.ctrl_timer = self.create_timer(0.05, self._control_tick, callback_group=self._timer_cb_group)  # 20 Hz
         self.get_logger().info(
             f"PersonTrackNode ready: camera={self.camera_topic}, model={model_path}, "
-            f"target_alt={self.target_alt_m:.1f}m, auto_engage={self.auto_engage}"
+            f"provider={self.detector.active_provider}, target_alt={self.target_alt_m:.1f}m, "
+            f"auto_engage={self.auto_engage}"
         )
 
     def _on_image(self, msg: Image) -> None:
+        if self.external_mode_ctrl and not self._enabled:
+            return
         try:
             bgr = imgmsg_to_bgr(msg)
         except Exception as exc:
@@ -199,14 +202,10 @@ class PersonTrackNode(Node):
 
     def _inference_loop(self) -> None:
         last_processed_ts = 0.0
-        last_idle_ts = 0.0
         while self._running and rclpy.ok():
             if self.external_mode_ctrl and not self._enabled:
-                now_idle = time.monotonic()
-                if (now_idle - last_idle_ts) < 2.0:
-                    time.sleep(0.05)
-                    continue
-                last_idle_ts = now_idle
+                time.sleep(0.05)
+                continue
             with self._lock:
                 frame = None if self._latest_bgr is None else self._latest_bgr.copy()
                 fts = self._latest_frame_ts
@@ -464,6 +463,8 @@ class PersonTrackNode(Node):
 
     def destroy_node(self) -> bool:
         self._running = False
+        if self._infer_thread.is_alive():
+            self._infer_thread.join(timeout=1.5)
         if self.show_gui:
             cv2.destroyAllWindows()
         return super().destroy_node()

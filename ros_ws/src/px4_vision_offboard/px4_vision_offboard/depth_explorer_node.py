@@ -66,6 +66,8 @@ class DepthExplorerNode(Node):
         self.declare_parameter("save_map_path", "/tmp/depth_map.ply")
         self.declare_parameter("save_dir", "")
         self.declare_parameter("show_gui", False)
+        self.declare_parameter("cam_hfov_rad", float(os.environ.get("GH_CAM_HFOV_RAD", "1.5708")))
+        self.declare_parameter("cam_pitch_rad", float(os.environ.get("GH_CAM_PITCH_RAD", "0.18")))
 
         model_path = str(self.get_parameter("model_path").value)
         input_size = int(self.get_parameter("input_size").value)
@@ -93,9 +95,33 @@ class DepthExplorerNode(Node):
             self.save_dir.mkdir(parents=True, exist_ok=True)
         self.show_gui = bool(self.get_parameter("show_gui").value)
 
+        cam_hfov = float(self.get_parameter("cam_hfov_rad").value)
+        cam_pitch = float(self.get_parameter("cam_pitch_rad").value)
+        cam_offset_env = os.environ.get("GH_CAM_OFFSET_FRD", "").strip()
+        cam_offset = [0.16, 0.0, -0.04]
+        if cam_offset_env:
+            try:
+                parts = [float(x) for x in cam_offset_env.split(",")]
+                if len(parts) == 3:
+                    cam_offset = parts
+            except ValueError:
+                pass
+
         self.px4 = Px4OffboardBridge(self)
-        self.estimator = OnnxDepthEstimator(model_path=model_path, input_size=input_size)
-        self.voxel_map = VoxelMap3D(voxel_size_m=voxel_size)
+        self.estimator = OnnxDepthEstimator(
+            model_path=model_path,
+            input_size=input_size,
+            cam_hfov_rad=cam_hfov,
+            cam_pitch_rad=cam_pitch,
+        )
+        self.voxel_map = VoxelMap3D(
+            voxel_size_m=voxel_size,
+            cam_hfov_rad=cam_hfov,
+            cam_pitch_rad=cam_pitch,
+            cam_offset_frd=tuple(cam_offset),
+        )
+        self._has_camera_profile = False
+        self._inferred_aspect: Optional[float] = None
 
         # Thread-safe camera & inference state
         self._frame_lock = threading.Lock()
@@ -129,6 +155,10 @@ class DepthExplorerNode(Node):
         self._target_yaw: Optional[float] = None
         self._turn_bias_sign = 1.0
         self._turning_obstacle = False
+        self._away_sign = 1.0
+        self._away_until = 0.0
+        self._smooth_sectors_m: Optional[dict[str, float]] = None
+        self._smooth_sector_close: Optional[dict[str, float]] = None
         self._smooth_yaw_rate = 0.0
         self._smooth_v_lat = 0.0
         self._ply_saved_count = 0
@@ -180,8 +210,8 @@ class DepthExplorerNode(Node):
             cv2.setMouseCallback("Depth Explorer", self._on_mouse)
 
         self.get_logger().info(
-            f"DepthExplorerNode ready: model={model_path}, submode={self.submode}, "
-            f"target_alt={self.target_alt_m:.2f}m, save_map={self.save_map_path}"
+            f"DepthExplorerNode ready: model={model_path}, provider={self.estimator.active_provider}, "
+            f"submode={self.submode}, target_alt={self.target_alt_m:.2f}m, save_map={self.save_map_path}"
         )
 
     def _on_camera_profile(self, msg: String) -> None:
@@ -194,6 +224,7 @@ class DepthExplorerNode(Node):
         except Exception:
             return
         with self._map_lock:
+            self._has_camera_profile = True
             self.estimator.configure_camera(
                 hfov, pitch, aspect_ratio=aspect, cam_offset_frd=offset
             )
@@ -203,9 +234,27 @@ class DepthExplorerNode(Node):
         )
 
     def _on_image(self, msg: Image) -> None:
+        if self.external_mode_ctrl and not self.engaged:
+            return
         bgr = imgmsg_to_bgr(msg)
         if bgr is None:
             return
+        if not self._has_camera_profile and bgr.shape[1] > 0 and bgr.shape[0] > 0:
+            aspect = round(float(bgr.shape[0]) / float(bgr.shape[1]), 4)
+            if self._inferred_aspect is None or abs(aspect - self._inferred_aspect) > 0.03:
+                self._inferred_aspect = aspect
+                with self._map_lock:
+                    self.estimator.configure_camera(
+                        self.estimator.cam_hfov_rad,
+                        self.estimator.cam_pitch_rad,
+                        aspect_ratio=aspect,
+                    )
+                    self.voxel_map.configure_camera(
+                        self.voxel_map.cam_hfov_rad,
+                        self.voxel_map.cam_pitch_rad,
+                        tuple(self.voxel_map.cam_offset_frd),
+                        aspect_ratio=aspect,
+                    )
         pose = None
         if self.px4.is_ready and self.px4.attitude is not None:
             pose = (self.px4.pos_ned, list(self.px4.attitude.q), self.px4.altitude_agl)
@@ -221,6 +270,10 @@ class DepthExplorerNode(Node):
         self.engaged = want
         if self.engaged:
             self._target_yaw = self.px4.yaw
+            with self._pred_lock:
+                self._smooth_sectors_m = None
+                self._smooth_sector_close = None
+            self._away_until = 0.0
             self.get_logger().info(f"DepthExplorer ENGAGED (submode={self.submode})")
         else:
             self.get_logger().info("DepthExplorer DISENGAGED")
@@ -367,14 +420,10 @@ class DepthExplorerNode(Node):
 
     def _infer_worker(self) -> None:
         last_seq = -1
-        last_idle_ts = 0.0
         while not self._stop_evt.is_set():
             if self.external_mode_ctrl and not self.engaged:
-                now_idle = time.monotonic()
-                if (now_idle - last_idle_ts) < 2.0:
-                    time.sleep(0.05)
-                    continue
-                last_idle_ts = now_idle
+                time.sleep(0.05)
+                continue
             with self._frame_lock:
                 seq = self._frame_seq
                 bgr = self._latest_bgr
@@ -392,6 +441,21 @@ class DepthExplorerNode(Node):
                 self._latest_pred = pred
                 self._latest_pred_bgr = bgr
                 self._latest_pred_ts = now_pred
+                if self._smooth_sectors_m is None or self._smooth_sector_close is None:
+                    self._smooth_sectors_m = dict(pred.sectors_m)
+                    self._smooth_sector_close = dict(pred.sector_closeness)
+                else:
+                    # Asymmetric EMA: react fast when obstacles get closer, decay jumps slowly
+                    for name in SECTOR_NAMES:
+                        new_d = pred.sectors_m[name]
+                        prev_d = self._smooth_sectors_m[name]
+                        a_d = 0.65 if new_d < prev_d else 0.35
+                        self._smooth_sectors_m[name] = (1.0 - a_d) * prev_d + a_d * new_d
+
+                        new_c = pred.sector_closeness[name]
+                        prev_c = self._smooth_sector_close[name]
+                        a_c = 0.65 if new_c > prev_c else 0.35
+                        self._smooth_sector_close[name] = (1.0 - a_c) * prev_c + a_c * new_c
 
             now = time.monotonic()
             if pose is not None and (now - self._last_map_ts) >= self.map_update_period_s:
@@ -408,9 +472,14 @@ class DepthExplorerNode(Node):
                         self._hud_vox_cnt = len(self.voxel_map)
                     self._last_map_ts = now
 
-    def _compute_explore_cmd(self, pred: DepthPrediction) -> tuple[float, float, float]:
-        sm = pred.sectors_m
-        sc = pred.sector_closeness
+    def _compute_explore_cmd(
+        self,
+        pred: DepthPrediction,
+        smooth_sectors: Optional[dict[str, float]] = None,
+        smooth_close: Optional[dict[str, float]] = None,
+    ) -> tuple[float, float, float]:
+        sm = smooth_sectors if smooth_sectors is not None else pred.sectors_m
+        sc = smooth_close if smooth_close is not None else pred.sector_closeness
         center = sm["center"]
         left_min = min(sm["left"], sm["far_left"])
         right_min = min(sm["right"], sm["far_right"])
@@ -436,11 +505,18 @@ class DepthExplorerNode(Node):
             yaw_rate = self._turn_bias_sign * self.explore_yaw_rate
             return v_fwd, 0.0, yaw_rate
 
+        now = time.monotonic()
         if wing_too_close:
-            # Rotate in place away from near obstacle; avoid blind sideways drift
-            # into pillars or walls outside the forward camera FOV.
-            away_sign = 1.0 if right_avg >= left_avg else -1.0
-            self._smooth_yaw_rate = 0.5 * self._smooth_yaw_rate + 0.5 * (away_sign * 0.34)
+            # Commit turn direction briefly so pillar edges don't flip yaw left/right across frames
+            if now >= self._away_until:
+                self._away_sign = 1.0 if right_avg >= left_avg else -1.0
+                self._away_until = now + 0.85
+            elif (self._away_sign > 0 and right_min < 0.80 * left_min) or (
+                self._away_sign < 0 and left_min < 0.80 * right_min
+            ):
+                self._away_sign = 1.0 if right_avg >= left_avg else -1.0
+                self._away_until = now + 0.85
+            self._smooth_yaw_rate = 0.55 * self._smooth_yaw_rate + 0.45 * (self._away_sign * 0.34)
             self._smooth_v_lat = 0.0
             return 0.0, 0.0, self._smooth_yaw_rate
 
@@ -448,7 +524,7 @@ class DepthExplorerNode(Node):
         asym = (right_avg - left_avg) / max(right_avg + left_avg, 0.5)
         c_asym = (sc["far_left"] + 0.7 * sc["left"]) - (sc["far_right"] + 0.7 * sc["right"])
         raw_yaw = _clamp(0.60 * asym + 0.30 * c_asym, -0.34, 0.34)
-        self._smooth_yaw_rate = 0.50 * self._smooth_yaw_rate + 0.50 * raw_yaw
+        self._smooth_yaw_rate = 0.55 * self._smooth_yaw_rate + 0.45 * raw_yaw
         self._smooth_v_lat = 0.0
 
         v_fwd = _clamp(0.32 * (center - 0.95), 0.16, min(self.max_fwd_speed, 0.42))
@@ -524,6 +600,8 @@ class DepthExplorerNode(Node):
         with self._pred_lock:
             pred = self._latest_pred
             pred_age = now - self._latest_pred_ts if self._latest_pred_ts > 0.0 else 999.0
+            smooth_sectors = dict(self._smooth_sectors_m) if self._smooth_sectors_m is not None else None
+            smooth_close = dict(self._smooth_sector_close) if self._smooth_sector_close is not None else None
 
         v_fwd = 0.0
         v_lat = 0.0
@@ -564,7 +642,9 @@ class DepthExplorerNode(Node):
 
         elif self.submode == "EXPLORE":
             if pred is not None and pred_age <= 1.5:
-                v_fwd, v_lat, yaw_rate = self._compute_explore_cmd(pred)
+                v_fwd, v_lat, yaw_rate = self._compute_explore_cmd(
+                    pred, smooth_sectors=smooth_sectors, smooth_close=smooth_close
+                )
 
         elif self.submode == "GESTURE":
             if now <= self._gesture_until:
@@ -772,6 +852,8 @@ class DepthExplorerNode(Node):
 
     def shutdown(self) -> None:
         self._stop_evt.set()
+        if self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=1.5)
         with self._map_lock:
             has_voxels = len(self.voxel_map) > 0
         if has_voxels:

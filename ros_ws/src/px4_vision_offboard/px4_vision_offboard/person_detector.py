@@ -10,22 +10,10 @@ from typing import Optional
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
+from .ort_utils import create_ort_session, resolve_vision_model
 
-def _default_yolo_model() -> str:
-    ws = os.environ.get("PX4_VISION_WS", "").strip()
-    if ws:
-        cand = Path(ws) / "models" / "yolo11n.onnx"
-        if cand.exists():
-            return str(cand)
-    fallback = Path.home() / "px4_vision_ws" / "models" / "yolo11n.onnx"
-    if fallback.exists():
-        return str(fallback)
-    return str(Path.home() / "PycharmProjects" / "GCS" / "vision" / "models" / "yolo11n.onnx")
-
-
-DEFAULT_YOLO_MODEL = _default_yolo_model()
+DEFAULT_YOLO_MODEL = str(resolve_vision_model("yolo11n.onnx"))
 COCO_PERSON_CLASS_ID = 0
 
 
@@ -87,13 +75,8 @@ class OnnxPersonDetector:
         self.conf_thresh = float(conf_thresh)
         self.nms_iou = float(nms_iou)
 
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = num_threads
-        opts.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(
-            model_path,
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
+        self.session, self.active_provider = create_ort_session(
+            model_path, num_threads=num_threads, allow_spinning=False
         )
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
