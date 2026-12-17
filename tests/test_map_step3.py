@@ -267,6 +267,74 @@ def test_bridge_mission_and_qml() -> None:
         _check(mission.hasHome is False, "clear_gps_home resets home when waypoints empty")
         _check(_find_in(map_screen, "noGpsPrompt").property("visible") is True, "noGpsPrompt restores after disconnect/clear")
 
+        # Also verify telemetry_worker falls back to GPS_RAW_INT when fix_type >= 3
+        # even if GLOBAL_POSITION_INT reports (0, 0) or is absent while LOCAL_POSITION_NED streams.
+        import threading
+        import time
+        from queue import Queue
+        from types import SimpleNamespace
+
+        backend_dir = str(ROOT / "backend")
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from mavlink.shared_state import SharedState
+        from mavlink.telemetry_worker import telemetry_worker
+
+        msg_q: Queue = Queue()
+        out_q: Queue = Queue()
+        state_q: Queue = Queue()
+        health_q: Queue = Queue()
+        noop = SimpleNamespace(handle_message=lambda _m: None)
+        bus = SimpleNamespace(publish_sync=lambda _e: None)
+        shared = SharedState()
+        fake_conn = SimpleNamespace(
+            get_autopilot=lambda: "PX4",
+            is_vehicle_alive=lambda: True,
+            is_vehicle_message=lambda _m: True,
+        )
+        threading.Thread(
+            target=telemetry_worker,
+            args=(msg_q, bus, state_q, health_q, shared, noop, noop, noop, noop, noop, noop),
+            kwargs={"mav_conn": fake_conn, "out_queue": out_q},
+            daemon=True,
+        ).start()
+
+        def _m(mtype: str, **kw):
+            kw["get_type"] = lambda t=mtype: t
+            return SimpleNamespace(**kw)
+
+        msg_q.put(_m("HEARTBEAT", custom_mode=0, base_mode=0))
+        msg_q.put(_m("GPS_RAW_INT", fix_type=3, satellites_visible=10, eph=90, epv=120, cog=4500, vel=0,
+                     lat=129716000, lon=775946000, alt=920000))
+        msg_q.put(_m("GLOBAL_POSITION_INT", lat=0, lon=0, alt=0, relative_alt=100, hdg=4500))
+        msg_q.put(_m("LOCAL_POSITION_NED", x=0.1, y=0.2, z=-0.1, vx=0.0, vy=0.0, vz=0.0))
+        time.sleep(0.15)
+        msg_q.put(_m("HEARTBEAT", custom_mode=0, base_mode=0))
+
+        latest_ev = None
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            while not out_q.empty():
+                ev = out_q.get_nowait()
+                if ev.get("connected") and (ev.get("data") or {}).get("position"):
+                    latest_ev = ev
+            if latest_ev and (latest_ev["data"]["position"] or {}).get("lat") is not None:
+                break
+            time.sleep(0.05)
+
+        pos = ((latest_ev or {}).get("data") or {}).get("position") or {}
+        _check(abs(float(pos.get("lat") or 0) - 12.9716) < 1e-6 and abs(float(pos.get("lon") or 0) - 77.5946) < 1e-6,
+               f"GPS_RAW_INT fallback populates lat/lon when GLOBAL_POSITION_INT=(0,0): {pos}")
+
+        telemetry.ingest_frame({"connected": True, "lat": pos["lat"], "lon": pos["lon"], "gps_fix": 3, "sats": 10})
+        app.processEvents()
+        mv = _find_in(map_screen, "mapView")
+        _check(mv.property("hasVehicle") is True, "hasVehicle True from raw GPS fallback")
+        _check(mv.property("hasMapDisplay") is True, "hasMapDisplay True with GPS lock")
+        _check(_find_in(map_screen, "noGpsPrompt").property("visible") is False,
+               "noGpsPrompt hidden when vehicle has GPS lock without offline map")
+        _check(abs(float(mv.property("centerLat")) - 12.9716) < 1e-4, "MapView centers on vehicle GPS lock")
+
         map_bridge._osm._pool.shutdown(wait=True, cancel_futures=True)
         del engine
 

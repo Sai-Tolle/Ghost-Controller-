@@ -18,8 +18,19 @@ _LOCAL_POS_MODES_ARDUCOPTER = {"GUIDED_NOGPS"}
 UINT16_MAX = 65535
 VELOCITY_STALE_S = 2.0      # EKF/VFR velocity older than this is dropped
 SENSOR_STALE_S = 2.5        # flow / rangefinder / local_position staleness
+GPS_RAW_STALE_S = 5.0       # raw GPS coordinate fallback window
 KILL_MIN_ALT_M = 1.0        # armed->disarmed above this AGL is a mid-air cut
 KILL_GROUND_CLEAR_S = 5.0   # disarmed + on the ground this long => kill state clears
+
+
+def _valid_lat_lon(lat_e7, lon_e7) -> bool:
+    if lat_e7 is None or lon_e7 is None:
+        return False
+    return (
+        not (lat_e7 == 0 and lon_e7 == 0)
+        and -900_000_000 <= lat_e7 <= 900_000_000
+        and -1_800_000_000 <= lon_e7 <= 1_800_000_000
+    )
 
 
 def requires_manual_input(mode: str, autopilot: str = "PX4") -> bool:
@@ -96,6 +107,9 @@ def telemetry_worker(
     local_pos_ts = 0.0
     estimator_ts = 0.0
     global_pos_ts = 0.0
+    global_pos_valid_ts = 0.0
+    raw_gps_pos: tuple[float, float, float | None, float | None] | None = None
+    raw_gps_pos_ts = 0.0
     has_downward_rangefinder = False
 
     health_state = {"ready": False, "reason": "INIT", "message": "Initializing..."}
@@ -203,23 +217,38 @@ def telemetry_worker(
             # teleported the map marker and latched planner HOME at (0,0).
             # When GPS has no global fix, prefer local_position / rangefinder
             # for relative altitude so FlowRange flights don't show ~0.1m baro noise.
-            has_pos = gps_ok and not (msg.lat == 0 and msg.lon == 0)
+            has_pos = gps_ok and _valid_lat_lon(msg.lat, msg.lon)
+            has_raw = (
+                not has_pos
+                and gps_ok
+                and raw_gps_pos is not None
+                and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S)
+            )
             prev = state.get("position") or {}
             lpos_cur = state.get("local_position")
             rf_cur = state.get("rangefinder")
             if has_pos:
                 alt_rel = msg.relative_alt / 1000.0
-            elif lpos_cur and (mono - local_pos_ts <= SENSOR_STALE_S):
-                alt_rel = float(lpos_cur["alt"])
-            elif rf_cur and rf_cur.get("valid") and (mono - rangefinder_ts <= SENSOR_STALE_S):
-                alt_rel = float(rf_cur["distance_m"])
+                global_pos_valid_ts = mono
+                lat_v = msg.lat / 1e7
+                lon_v = msg.lon / 1e7
+                alt_msl_v = msg.alt / 1000.0
             else:
-                alt_rel = msg.relative_alt / 1000.0
+                if lpos_cur and (mono - local_pos_ts <= SENSOR_STALE_S):
+                    alt_rel = float(lpos_cur["alt"])
+                elif rf_cur and rf_cur.get("valid") and (mono - rangefinder_ts <= SENSOR_STALE_S):
+                    alt_rel = float(rf_cur["distance_m"])
+                else:
+                    alt_rel = msg.relative_alt / 1000.0
+                if has_raw and raw_gps_pos is not None:
+                    lat_v, lon_v, alt_msl_v, _ = raw_gps_pos
+                else:
+                    lat_v, lon_v, alt_msl_v = None, None, None
             state["position"] = {
-                "lat": msg.lat / 1e7 if has_pos else None,
-                "lon": msg.lon / 1e7 if has_pos else None,
+                "lat": lat_v,
+                "lon": lon_v,
                 "alt": alt_rel,
-                "alt_msl": (msg.alt / 1000.0) if has_pos else None,
+                "alt_msl": alt_msl_v,
                 "hdg": (msg.hdg / 100.0) if msg.hdg != UINT16_MAX else prev.get("hdg"),
             }
             global_pos_ts = mono
@@ -323,6 +352,23 @@ def telemetry_worker(
                 "cog": msg.cog / 100.0 if msg.cog != UINT16_MAX else None,
                 "vel": msg.vel / 100.0 if msg.vel != UINT16_MAX else None,
             }
+            # Fallback to raw GPS coordinates when vehicle has a 3D fix but EKF
+            # GLOBAL_POSITION_INT is not yet publishing a valid global origin.
+            if fix_type >= 3 and _valid_lat_lon(getattr(msg, "lat", None), getattr(msg, "lon", None)):
+                raw_alt_mm = getattr(msg, "alt", None)
+                raw_alt_msl = (raw_alt_mm / 1000.0) if raw_alt_mm is not None else None
+                raw_cog = (msg.cog / 100.0) if msg.cog != UINT16_MAX else None
+                raw_gps_pos = (msg.lat / 1e7, msg.lon / 1e7, raw_alt_msl, raw_cog)
+                raw_gps_pos_ts = mono
+                prev_pos = state.get("position") or {}
+                if prev_pos.get("lat") is None or (mono - global_pos_valid_ts > SENSOR_STALE_S):
+                    state["position"] = {
+                        "lat": raw_gps_pos[0],
+                        "lon": raw_gps_pos[1],
+                        "alt": prev_pos.get("alt") if prev_pos.get("alt") is not None else rel_alt(),
+                        "alt_msl": raw_gps_pos[2] if raw_gps_pos[2] is not None else prev_pos.get("alt_msl"),
+                        "hdg": prev_pos.get("hdg") if prev_pos.get("hdg") is not None else raw_cog,
+                    }
 
         elif msg_type == "LOCAL_POSITION_NED":
             vx, vy, vz = msg.vx, msg.vy, msg.vz
@@ -477,12 +523,17 @@ def telemetry_worker(
 
             # Fallback relative altitude when GLOBAL_POSITION_INT is not streamed (e.g. GPS-denied SITL)
             if (state.get("position") is None or mono - global_pos_ts > SENSOR_STALE_S) and (lpos_s or rf_s):
+                prev_pos = state.get("position") or {}
+                if gps_ok and raw_gps_pos is not None and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S):
+                    fb_lat, fb_lon, fb_alt_msl, fb_cog = raw_gps_pos
+                else:
+                    fb_lat, fb_lon, fb_alt_msl, fb_cog = None, None, None, None
                 state["position"] = {
-                    "lat": None,
-                    "lon": None,
+                    "lat": fb_lat,
+                    "lon": fb_lon,
                     "alt": rel_alt(),
-                    "alt_msl": None,
-                    "hdg": (state.get("position") or {}).get("hdg"),
+                    "alt_msl": fb_alt_msl,
+                    "hdg": prev_pos.get("hdg") if prev_pos.get("hdg") is not None else fb_cog,
                 }
 
             flow_ok = bool(flow_s and flow_s.get("quality", 0) > 0)

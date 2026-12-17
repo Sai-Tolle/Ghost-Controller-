@@ -41,6 +41,13 @@ GlassPanel {
     property var gotoTarget: null              // { lat: real, lon: real, alt: real } | null
     property string _tileRangeKey: ""
     onHasMapDisplayChanged: updateWorld()
+    onHasVehicleChanged: {
+        if (hasVehicle && (followVehicle || (centerLat === 0 && centerLon === 0))) {
+            centerLat = Telemetry.telemetry.lat
+            centerLon = Telemetry.telemetry.lon
+            updateWorld()
+        }
+    }
     function setGotoTarget(lat, lon, alt) {
         gotoTarget = { lat: lat, lon: lon, alt: alt }
         linesCanvas.repaintAll()
