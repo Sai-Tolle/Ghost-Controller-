@@ -1,3 +1,4 @@
+import threading
 import time
 from queue import Empty
 from typing import Any
@@ -19,6 +20,8 @@ UINT16_MAX = 65535
 VELOCITY_STALE_S = 2.0      # EKF/VFR velocity older than this is dropped
 SENSOR_STALE_S = 2.5        # flow / rangefinder / local_position staleness
 GPS_RAW_STALE_S = 5.0       # raw GPS coordinate fallback window
+GPS_OK_TIMEOUT_S = 2.0      # drop gps_ok if no fix_type >= 3 arrives for this long
+GPS_LOSS_FALLBACK_S = 1.5   # seconds of gps_ok=False while armed in GPS mode before auto-Hold
 KILL_MIN_ALT_M = 1.0        # armed->disarmed above this AGL is a mid-air cut
 KILL_GROUND_CLEAR_S = 5.0   # disarmed + on the ground this long => kill state clears
 
@@ -129,6 +132,40 @@ def telemetry_worker(
     kill_switch_active = False
     kill_since = 0.0
     was_armed = False
+    gps_lost_since = 0.0
+    gps_fallback_latched = False
+
+    def trigger_nongps_hold(lost_mode: str) -> None:
+        if not hasattr(command_handler, "hold"):
+            return
+        event_bus.publish_sync({
+            "type": "alert",
+            "timestamp": time.time(),
+            "level": "warning",
+            "message": f"GPS lost in {lost_mode} — switching to non-GPS Hold",
+        })
+
+        def _run() -> None:
+            try:
+                res = command_handler.hold(allow_gps=False)
+            except TypeError:
+                res = command_handler.hold()
+            except Exception as exc:  # noqa: BLE001 — never crash fallback thread
+                res = {"error": str(exc)}
+            event_bus.publish_sync({
+                "type": "command_result",
+                "command": "HOLD",
+                "result": res,
+            })
+            if isinstance(res, dict) and "error" in res:
+                event_bus.publish_sync({
+                    "type": "alert",
+                    "timestamp": time.time(),
+                    "level": "critical",
+                    "message": f"Auto Hold fallback failed: {res['error']}",
+                })
+
+        threading.Thread(target=_run, daemon=True, name="gps-hold-fallback").start()
 
     def autopilot_name() -> str:
         return (mav_conn.get_autopilot() if mav_conn else None) or "PX4"
@@ -215,12 +252,11 @@ def telemetry_worker(
         elif msg_type == "GLOBAL_POSITION_INT":
             # lat/lon (0,0) is "no fix yet", not Null Island: publishing it
             # teleported the map marker and latched planner HOME at (0,0).
-            # When GPS has no global fix, prefer local_position / rangefinder
-            # for relative altitude so FlowRange flights don't show ~0.1m baro noise.
-            has_pos = gps_ok and _valid_lat_lon(msg.lat, msg.lon)
+            # Accept valid non-zero EKF coordinates even while acquiring a 3D lock
+            # or dead-reckoning; when absent, fall back to raw GPS if available.
+            has_pos = _valid_lat_lon(msg.lat, msg.lon)
             has_raw = (
                 not has_pos
-                and gps_ok
                 and raw_gps_pos is not None
                 and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S)
             )
@@ -341,8 +377,8 @@ def telemetry_worker(
             fix_type = msg.fix_type
             if fix_type >= 3:
                 gps_ok = True
-                last_gps_ok_time = time.time()
-            elif time.time() - last_gps_ok_time > 1.0:
+                last_gps_ok_time = mono
+            elif mono - last_gps_ok_time > 1.0:
                 gps_ok = False
             state["gps_raw"] = {
                 "fix_type": fix_type,
@@ -352,9 +388,9 @@ def telemetry_worker(
                 "cog": msg.cog / 100.0 if msg.cog != UINT16_MAX else None,
                 "vel": msg.vel / 100.0 if msg.vel != UINT16_MAX else None,
             }
-            # Fallback to raw GPS coordinates when vehicle has a 3D fix but EKF
-            # GLOBAL_POSITION_INT is not yet publishing a valid global origin.
-            if fix_type >= 3 and _valid_lat_lon(getattr(msg, "lat", None), getattr(msg, "lon", None)):
+            # Update map coordinates as soon as GPS has >= 2D fix (acquiring or 3D)
+            # when EKF GLOBAL_POSITION_INT is not yet publishing a valid position.
+            if fix_type >= 2 and _valid_lat_lon(getattr(msg, "lat", None), getattr(msg, "lon", None)):
                 raw_alt_mm = getattr(msg, "alt", None)
                 raw_alt_msl = (raw_alt_mm / 1000.0) if raw_alt_mm is not None else None
                 raw_cog = (msg.cog / 100.0) if msg.cog != UINT16_MAX else None
@@ -369,6 +405,9 @@ def telemetry_worker(
                         "alt_msl": raw_gps_pos[2] if raw_gps_pos[2] is not None else prev_pos.get("alt_msl"),
                         "hdg": prev_pos.get("hdg") if prev_pos.get("hdg") is not None else raw_cog,
                     }
+            elif fix_type < 2:
+                raw_gps_pos = None
+                raw_gps_pos_ts = 0.0
 
         elif msg_type == "LOCAL_POSITION_NED":
             vx, vy, vz = msg.vx, msg.vy, msg.vz
@@ -524,7 +563,7 @@ def telemetry_worker(
             # Fallback relative altitude when GLOBAL_POSITION_INT is not streamed (e.g. GPS-denied SITL)
             if (state.get("position") is None or mono - global_pos_ts > SENSOR_STALE_S) and (lpos_s or rf_s):
                 prev_pos = state.get("position") or {}
-                if gps_ok and raw_gps_pos is not None and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S):
+                if raw_gps_pos is not None and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S):
                     fb_lat, fb_lon, fb_alt_msl, fb_cog = raw_gps_pos
                 else:
                     fb_lat, fb_lon, fb_alt_msl, fb_cog = None, None, None, None
@@ -535,11 +574,23 @@ def telemetry_worker(
                     "alt_msl": fb_alt_msl,
                     "hdg": prev_pos.get("hdg") if prev_pos.get("hdg") is not None else fb_cog,
                 }
+            else:
+                cur_pos = state.get("position")
+                if (
+                    cur_pos is not None
+                    and cur_pos.get("lat") is not None
+                    and (mono - global_pos_valid_ts > GPS_RAW_STALE_S)
+                    and (raw_gps_pos is None or mono - raw_gps_pos_ts > GPS_RAW_STALE_S)
+                ):
+                    state["position"] = {**cur_pos, "lat": None, "lon": None, "alt_msl": None}
 
             flow_ok = bool(flow_s and flow_s.get("quality", 0) > 0)
             rf_ok = bool(rf_s and rf_s.get("valid", False))
             est_rel_ok = bool(est_s and (est_s.get("pos_horiz_rel") or est_s.get("vel_horiz")))
             local_pos_ok = bool(lpos_s) and (est_s is None or est_rel_ok or est_s.get("pos_horiz_abs"))
+
+            if gps_ok and mono - last_gps_ok_time > GPS_OK_TIMEOUT_S:
+                gps_ok = False
 
             if gps_ok:
                 nav_source = "GPS+FLOW" if (flow_ok and rf_ok) else "GPS"
@@ -567,6 +618,19 @@ def telemetry_worker(
                 print("Kill state cleared — vehicle is on the ground")
 
             autopilot = autopilot_name()
+            is_armed_now = bool(hb_state.get("armed", False))
+            if not connection_alive or not is_armed_now or gps_ok:
+                gps_lost_since = 0.0
+                gps_fallback_latched = False
+            elif requires_gps(current_mode, autopilot):
+                if not gps_lost_since:
+                    gps_lost_since = mono
+                if not gps_fallback_latched and (mono - gps_lost_since >= GPS_LOSS_FALLBACK_S):
+                    gps_fallback_latched = True
+                    trigger_nongps_hold(current_mode)
+            else:
+                gps_lost_since = 0.0
+
             not_ready_reason = None
             not_ready_msg = None
             if not connection_alive:

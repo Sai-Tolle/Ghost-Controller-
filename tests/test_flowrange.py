@@ -140,6 +140,105 @@ def test_telemetry_worker_flowrange() -> None:
            f"GUIDED_NOGPS ready without GPS ({latest_health})")
 
 
+def test_gps_acquiring_and_auto_hold_fallback() -> None:
+    from mavlink.commands import CommandHandler
+    from mavlink.telemetry_worker import telemetry_worker
+
+    # 1) CommandHandler._has_valid_gps trusts fresh GPS_RAW_INT (< 3) over coasting GLOBAL_POSITION_INT
+    sent_modes: list[tuple] = []
+
+    class _FakeMaster:
+        target_system = 1
+        target_component = 1
+
+    class _FakeMavConn:
+        def get_master(self):
+            return _FakeMaster()
+
+        def get_autopilot(self):
+            return "PX4"
+
+        def is_vehicle_alive(self):
+            return True
+
+        def is_vehicle_message(self, _m):
+            return True
+
+        def send_mavlink(self, method, *args):
+            if method == "command_long_send":
+                sent_modes.append(args)
+            return True
+
+    ch = CommandHandler(_FakeMavConn())
+    ch.handle_message(_msg("GLOBAL_POSITION_INT", lat=129716000, lon=775946000, relative_alt=5000, hdg=0))
+    ch.handle_message(_msg("GPS_RAW_INT", fix_type=2, satellites_visible=5, eph=200, epv=250, cog=0, vel=0,
+                           lat=129716000, lon=775946000, alt=920000))
+    ch.handle_message(_msg("LOCAL_POSITION_NED", x=1.0, y=2.0, z=-5.0, vx=0.0, vy=0.0, vz=0.0))
+    _check(ch._has_valid_gps() is False, "_has_valid_gps returns False when fresh GPS_RAW_INT fix_type == 2")
+
+    # Test hold(allow_gps=False) selects GUIDED_NOGPS when local position is fresh
+    def _ack_thread():
+        time.sleep(0.05)
+        ch.handle_message(_msg("COMMAND_ACK", command=176, result=0))
+
+    threading.Thread(target=_ack_thread, daemon=True).start()
+    res = ch.hold(allow_gps=False)
+    _check(res.get("status") == "Mode set to GUIDED_NOGPS", f"hold(allow_gps=False) switches to GUIDED_NOGPS: {res}")
+
+    # 2) telemetry_worker: 2D acquiring position updates map, and GPS loss while armed in LOITER triggers hold()
+    msg_q: queue.Queue = queue.Queue()
+    state_q: queue.Queue = queue.Queue()
+    health_q: queue.Queue = queue.Queue()
+    out_q: queue.Queue = queue.Queue()
+    bus = _FakeBus()
+    ss = _FakeSharedState()
+    hold_calls: list[bool] = []
+
+    class _SpyCmd(_Noop):
+        def hold(self, allow_gps: bool = True):
+            hold_calls.append(allow_gps)
+            return {"status": "Mode set to GUIDED_NOGPS"}
+
+    threading.Thread(
+        target=telemetry_worker,
+        args=(msg_q, bus, state_q, health_q, ss, _SpyCmd(), _Noop(), _Noop(), _Noop(), _Noop(), _Noop()),
+        kwargs={"mav_conn": _FakeMavConn(), "out_queue": out_q},
+        daemon=True,
+    ).start()
+
+    # Acquiring 2D fix while disarmed in LOITER -> updates position lat/lon without triggering hold
+    msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (3 << 24), base_mode=64))
+    msg_q.put(_msg("GPS_RAW_INT", fix_type=2, satellites_visible=5, eph=220, epv=300, cog=9000, vel=0,
+                   lat=129710000, lon=775940000, alt=915000))
+    time.sleep(0.15)
+    msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (3 << 24), base_mode=64))
+    time.sleep(0.1)
+    acq_tm = [e["data"] for e in list(bus.events) if e.get("type") == "telemetry" and e.get("data")][-1]
+    _check(abs((acq_tm.get("position") or {}).get("lat", 0) - 12.971) < 1e-5,
+           f"2D acquiring fix updates position lat/lon: {acq_tm.get('position')}")
+    _check(acq_tm["nav"]["gps_ok"] is False and len(hold_calls) == 0,
+           "2D fix keeps gps_ok=False and does not trigger hold while disarmed")
+
+    # Arm in LOITER with 3D fix, then lose GPS -> triggers non-GPS hold fallback once
+    msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (3 << 24), base_mode=128))
+    msg_q.put(_msg("GPS_RAW_INT", fix_type=3, satellites_visible=10, eph=90, epv=120, cog=9000, vel=0,
+                   lat=129716000, lon=775946000, alt=920000))
+    time.sleep(0.2)
+    msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (3 << 24), base_mode=128))
+    msg_q.put(_msg("GPS_RAW_INT", fix_type=1, satellites_visible=2, eph=9999, epv=9999, cog=65535, vel=65535,
+                   lat=0, lon=0, alt=0))
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and not hold_calls:
+        msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (3 << 24), base_mode=128))
+        msg_q.put(_msg("LOCAL_POSITION_NED", x=1.0, y=1.0, z=-2.0, vx=0.0, vy=0.0, vz=0.0))
+        time.sleep(0.15)
+    time.sleep(0.2)
+    _check(hold_calls == [False], f"GPS loss while armed in LOITER triggers hold(allow_gps=False) once: {hold_calls}")
+    _check(any(e.get("type") == "alert" and "non-GPS Hold" in str(e.get("message", "")) for e in list(bus.events)),
+           "GPS loss emits non-GPS Hold fallback alert")
+
+
 def test_bridge_alerts_and_qml() -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtCore import QObject, QUrl
@@ -245,5 +344,6 @@ def test_bridge_alerts_and_qml() -> None:
 if __name__ == "__main__":
     test_mode_and_readiness_rules()
     test_telemetry_worker_flowrange()
+    test_gps_acquiring_and_auto_hold_fallback()
     test_bridge_alerts_and_qml()
     print("\nALL STEP 4 FLOWRANGE TESTS PASSED")

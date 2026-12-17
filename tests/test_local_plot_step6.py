@@ -286,6 +286,27 @@ def test_qml_local_radar_integration() -> None:
         app.processEvents()
         _check(plot.property("visible") is True, "Switching preferLocalRadar shows Local Radar even with GPS")
 
+        # 6) GPS signal lost mid-flight while Home is latched -> auto-switches to Local Radar
+        root_map_screen.setProperty("preferLocalRadar", False)
+        mission.set_home(47.3977, 8.5456, source="gps")
+        tm.ingest_frame({
+            "connected": True,
+            "armed": True,
+            "mode": "GUIDED_NOGPS",
+            "gps_fix": 1,
+            "lat": None,
+            "lon": None,
+            "local_x": 2.2,
+            "local_y": 1.4,
+            "local_z": -3.0,
+            "altitude": 3.0,
+            "nav_source": "FLOW+RNG",
+            "local_pos_ok": True,
+        })
+        app.processEvents()
+        _check(plot.property("visible") is True,
+               "GPS loss mid-flight auto-switches to Local Radar even when Home is latched")
+
 
 if __name__ == "__main__":
     test_local_track_bridge()

@@ -100,10 +100,18 @@ class CommandHandler:
         now = time.monotonic()
         if self.gps_raw_queue:
             ts, g = self.gps_raw_queue[-1]
-            if now - ts <= POSITION_MAX_AGE_S and int(getattr(g, "fix_type", 0) or 0) >= 3:
-                return True
+            if now - ts <= POSITION_MAX_AGE_S:
+                return int(getattr(g, "fix_type", 0) or 0) >= 3
         pos = self._latest_position()
-        return bool(pos is not None and (getattr(pos, "lat", 0) != 0 or getattr(pos, "lon", 0) != 0))
+        if pos is None:
+            return False
+        lat = getattr(pos, "lat", 0)
+        lon = getattr(pos, "lon", 0)
+        return bool(
+            (lat != 0 or lon != 0)
+            and -900_000_000 <= lat <= 900_000_000
+            and -1_800_000_000 <= lon <= 1_800_000_000
+        )
 
     def _current_mode(self) -> str:
         if not self.heartbeat_queue:
@@ -450,9 +458,9 @@ class CommandHandler:
             return self.set_mode("SMART_RTL")
         return self.rtl()
 
-    def hold(self):
+    def hold(self, allow_gps: bool = True):
         autopilot = self._get_autopilot()
-        has_gps = self._has_valid_gps()
+        has_gps = self._has_valid_gps() if allow_gps else False
         if autopilot == "PX4":
             if has_gps:
                 return self.set_mode("LOITER")
@@ -461,7 +469,7 @@ class CommandHandler:
             return self.set_mode("ALTCTL")
         if autopilot == "ArduPilot":
             return self.set_mode("LOITER" if has_gps else "ALT_HOLD")
-        return self.set_mode("LOITER")
+        return self.set_mode("LOITER" if has_gps else "ALTCTL")
 
     # ---------------------------------------------------------------------- LAND
     def land(self):

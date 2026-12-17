@@ -211,7 +211,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
             return
         if _home_latched["armed_for"]:
             return
-        if frame.get("lat") is not None and frame.get("lon") is not None:
+        if (frame.get("gps_fix", 0) or 0) >= 3 and frame.get("lat") is not None and frame.get("lon") is not None:
             mission.set_home(frame["lat"], frame["lon"], source="gps")
             _home_latched["armed_for"] = True
 

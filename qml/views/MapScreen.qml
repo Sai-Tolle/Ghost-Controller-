@@ -21,9 +21,19 @@ Item {
                                           && root.tm.local_x !== null && root.tm.local_x !== undefined
                                           && root.tm.local_y !== null && root.tm.local_y !== undefined
     property bool preferLocalRadar: false
+    property bool preferGlobalMap: false
+    readonly property bool gpsLock3d: (root.tm.gps_fix || 0) >= 3
+    onGpsLock3dChanged: {
+        if (!gpsLock3d) {
+            preferGlobalMap = false
+        } else {
+            preferLocalRadar = false
+        }
+    }
     property bool prefer3DMap: typeof Vision !== "undefined" && Vision !== null && Vision.visionMode === "depth"
     readonly property bool threeDActive: !root.plannerMode && prefer3DMap
-    readonly property bool localPlotActive: !root.plannerMode && !root.threeDActive && canLocalRadar && (!map.hasMapDisplay || preferLocalRadar)
+    readonly property bool localPlotActive: !root.plannerMode && !root.threeDActive && canLocalRadar
+                                          && (!map.hasMapDisplay || (!gpsLock3d && !preferGlobalMap) || preferLocalRadar)
 
     onPlannerModeChanged: {
         if (plannerMode) {
@@ -265,29 +275,40 @@ Item {
             objectName: "localModeToggle"
             visible: root.canLocalRadar && map.hasMapDisplay
             width: localToggleRow.implicitWidth + 24; height: 36; radius: 18
-            color: root.preferLocalRadar ? Token.color_accent_primary
+            color: root.localPlotActive ? Token.color_accent_primary
                  : localToggleHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
             border.width: 1
-            border.color: root.preferLocalRadar ? Token.color_accent_primary : Token.color_ui_line
+            border.color: root.localPlotActive ? Token.color_accent_primary : Token.color_ui_line
             Row {
                 id: localToggleRow
                 anchors.centerIn: parent
                 spacing: 6
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "orbit"; size: 15
-                       color: root.preferLocalRadar ? "#FFFFFF" : Token.color_accent_primary }
+                       color: root.localPlotActive ? "#FFFFFF" : Token.color_accent_primary }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: root.preferLocalRadar ? "Global Map" : "Local Radar"
+                    text: root.localPlotActive ? "Global Map" : "Local Radar"
                     font.pixelSize: 13; font.weight: Font.Medium
-                    color: root.preferLocalRadar ? "#FFFFFF" : Token.color_ui_text
+                    color: root.localPlotActive ? "#FFFFFF" : Token.color_ui_text
                 }
             }
             HoverHandler { id: localToggleHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.preferLocalRadar = !root.preferLocalRadar }
+            TapHandler {
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: {
+                    if (root.localPlotActive) {
+                        root.preferLocalRadar = false
+                        root.preferGlobalMap = true
+                    } else {
+                        root.preferGlobalMap = false
+                        root.preferLocalRadar = true
+                    }
+                }
+            }
         }
         Rectangle {
             objectName: "mapGotoBtn"
-            visible: root.tm.connected && root.tm.armed && (typeof root.tm.lat === "number" || root.localPlotActive)
+            visible: root.tm.connected && root.tm.armed && ((root.gpsLock3d && typeof root.tm.lat === "number") || root.localPlotActive)
             width: gotoRow.implicitWidth + 24; height: 36; radius: 18
             color: root.gotoArmed ? Token.color_accent_primary
                  : gotoHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass
