@@ -113,10 +113,79 @@ def test_uxrce_autodetect() -> None:
     cands, auto = build_uxrce_candidates(env={"GH_UXRCE_PORT": "9999"})
     assert auto is False and cands == [["udp4", "-p", "9999"]]
 
-    # Active MAVLink serial port is excluded from serial detection
+    # Active MAVLink serial port is excluded from serial detection (including 'dev @ baud' active_target format)
     ports = detect_uxrce_serial_ports(exclude_targets=("/dev/ttyUSB0",))
     assert "/dev/ttyUSB0" not in ports
+    ports = detect_uxrce_serial_ports(exclude_targets=("/dev/ttyUSB0 @ 57600",))
+    assert "/dev/ttyUSB0" not in ports
+
+    cands, auto = build_uxrce_candidates(
+        mav_target="/dev/ttyUSB0 @ 57600",
+        sitl_running=False,
+        ports=["/dev/ttyUSB0"],
+        env={},
+    )
+    assert auto is True and cands == [["udp4", "-p", "8888"]], f"Got {cands}"
+
+    cands, auto = build_uxrce_candidates(
+        mav_target="/dev/ttyUSB0 @ 57600",
+        sitl_running=False,
+        ports=["/dev/ttyUSB0", "/dev/ttyACM0"],
+        env={},
+    )
+    assert auto is True and cands == [
+        ["udp4", "-p", "8888"],
+        ["serial", "-D", "/dev/ttyACM0", "-b", "921600"],
+        ["serial", "-D", "/dev/ttyACM0", "-b", "115200"],
+    ], f"Got {cands}"
     print("PASS uXRCE-DDS transport auto-detection")
+
+
+def test_uxrce_mav_conflict_detection() -> None:
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv)
+    del app
+
+    class _DummyMav:
+        active_target = "/dev/ttyUSB0 @ 57600"
+        connection_string = "/dev/ttyUSB0"
+        enabled = True
+        attempts = 1
+
+        def is_vehicle_alive(self) -> bool:
+            return True
+
+    class _DummyRt:
+        mav_conn = _DummyMav()
+
+    class _DummyExt:
+        _runtime = _DummyRt()
+
+    class _DummyTelemetry:
+        _external = _DummyExt()
+        telemetry = {}
+        telemetryChanged = type("Sig", (), {"connect": lambda self, fn: None})()
+
+    vc = VisionController(telemetry=_DummyTelemetry())
+    try:
+        assert vc._active_mav_targets() == ("/dev/ttyUSB0 @ 57600", "/dev/ttyUSB0")
+        assert vc._is_mav_auto_probing() is False
+        vc._uxrce_transport = "serial -D /dev/ttyUSB0 -b 921600"
+        assert vc._uxrce_conflicts_with_mav() is True
+        vc._uxrce_transport = "serial -D /dev/ttyACM0 -b 921600"
+        assert vc._uxrce_conflicts_with_mav() is False
+        vc._uxrce_transport = "udp4 -p 8888"
+        assert vc._uxrce_conflicts_with_mav() is False
+
+        # AUTO mode before connection: defer serial probing during initial scan
+        _DummyMav.connection_string = None
+        _DummyMav.active_target = "udpin:0.0.0.0:14550"
+        _DummyMav.is_vehicle_alive = lambda self: False
+        assert vc._is_mav_auto_probing() is True
+        cands, auto = vc._uxrce_candidates_for_runtime()
+        assert auto is True and cands == [["udp4", "-p", "8888"]], f"Got {cands}"
+    finally:
+        vc.shutdown()
+    print("PASS uXRCE-DDS MAVLink conflict detection")
 
 
 def test_real_hardware_gcs_fallback_e2e() -> None:
@@ -209,6 +278,7 @@ def main() -> int:
     test_gz_pixel_formats()
     test_encode_cam_frame()
     test_uxrce_autodetect()
+    test_uxrce_mav_conflict_detection()
     test_real_hardware_gcs_fallback_e2e()
     print("ALL VISION CAMERA SOURCE TESTS PASSED")
     return 0

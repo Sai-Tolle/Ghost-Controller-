@@ -66,18 +66,37 @@ def _serial_port_priority(dev: str, desc: str) -> tuple[int, str]:
     return (3, dev)
 
 
-def detect_uxrce_serial_ports(exclude_targets: tuple[str, ...] = ()) -> list[str]:
-    """Return candidate hardware serial ports for PX4 uXRCE-DDS, excluding active MAVLink ports."""
-    excluded_real: set[str] = set()
+def _extract_serial_target(target: str | None) -> str:
+    """Normalize a MAVLink target string (e.g. '/dev/ttyUSB0 @ 57600') to a bare serial device path."""
+    s = str(target or "").strip()
+    if not s or s.startswith(("udp", "tcp", "mcast", "auto")):
+        return ""
+    if " @ " in s:
+        s = s.split(" @ ", 1)[0].strip()
+    if "," in s:
+        s = s.split(",", 1)[0].strip()
+    if s.startswith("/dev/") and ":" in s:
+        s = s.split(":", 1)[0].strip()
+    return s
+
+
+def _excluded_serial_paths(exclude_targets: tuple[str, ...]) -> set[str]:
+    excluded: set[str] = set()
     for tgt in exclude_targets:
-        s = str(tgt or "").strip()
-        if not s or s.startswith(("udp", "tcp")):
+        s = _extract_serial_target(tgt)
+        if not s:
             continue
-        excluded_real.add(s)
+        excluded.add(s)
         try:
-            excluded_real.add(os.path.realpath(s))
+            excluded.add(os.path.realpath(s))
         except OSError:
             pass
+    return excluded
+
+
+def detect_uxrce_serial_ports(exclude_targets: tuple[str, ...] = ()) -> list[str]:
+    """Return candidate hardware serial ports for PX4 uXRCE-DDS, excluding active MAVLink ports."""
+    excluded_real = _excluded_serial_paths(exclude_targets)
 
     candidates: list[tuple[tuple[int, str], str]] = []
     try:
@@ -119,7 +138,7 @@ def detect_uxrce_serial_ports(exclude_targets: tuple[str, ...] = ()) -> list[str
 
 
 def build_uxrce_candidates(
-    mav_target: str | None = None,
+    mav_target: str | tuple[str, ...] | list[str] | None = None,
     sitl_running: bool = False,
     ports: list[str] | None = None,
     env: dict[str, str] | None = None,
@@ -139,9 +158,22 @@ def build_uxrce_candidates(
 
     candidates: list[list[str]] = [["udp4", "-p", "8888"]]
     if not sitl_running:
-        serial_ports = ports if ports is not None else detect_uxrce_serial_ports(
-            exclude_targets=(mav_target,) if mav_target else ()
-        )
+        if isinstance(mav_target, (tuple, list)):
+            exclude = tuple(str(t) for t in mav_target if t)
+        else:
+            exclude = (mav_target,) if mav_target else ()
+        if ports is not None:
+            excluded = _excluded_serial_paths(exclude)
+            serial_ports = []
+            for p in ports:
+                try:
+                    rp = os.path.realpath(p)
+                except OSError:
+                    rp = p
+                if p not in excluded and rp not in excluded:
+                    serial_ports.append(p)
+        else:
+            serial_ports = detect_uxrce_serial_ports(exclude_targets=exclude)
         for dev in serial_ports:
             for baud in _UXRCE_BAUDS:
                 candidates.append(["serial", "-D", dev, "-b", baud])
@@ -322,9 +354,12 @@ class VisionController(QObject):
             self._stack_running = False
             self.stackChanged.emit()
         elif self._stack_running and self._uxrce_auto and self._uxrce_proc is not None:
+            conflict = self._uxrce_conflicts_with_mav()
             proc_dead = self._uxrce_proc.poll() is not None
             timed_out = (now - self._uxrce_started_ts) >= _UXRCE_PROBE_S
-            if (proc_dead or timed_out) and not self._uxrce_has_session() and not self._is_sitl_running():
+            if conflict:
+                self._cycle_uxrce_candidate(force=True)
+            elif (proc_dead or timed_out) and not self._uxrce_has_session() and not self._is_sitl_running():
                 self._cycle_uxrce_candidate()
 
         if emit_state:
@@ -738,11 +773,61 @@ class VisionController(QObject):
                 return str(cand)
         return shutil.which("MicroXRCEAgent")
 
-    def _active_mav_target(self) -> str:
+    def _mav_conn(self):
         ext = getattr(self._telemetry, "_external", None) if self._telemetry is not None else None
         rt = getattr(ext, "_runtime", None)
-        mav = getattr(rt, "mav_conn", None)
-        return str(getattr(mav, "active_target", "") or "")
+        return getattr(rt, "mav_conn", None)
+
+    def _active_mav_targets(self) -> tuple[str, ...]:
+        mav = self._mav_conn()
+        if mav is None:
+            return ()
+        targets: list[str] = []
+        for raw in (getattr(mav, "active_target", ""), getattr(mav, "connection_string", "")):
+            s = str(raw or "").strip()
+            if s and s not in targets:
+                targets.append(s)
+        return tuple(targets)
+
+    def _is_mav_auto_probing(self) -> bool:
+        """True while MAVLinkConnection is in its initial AUTO scan across serial ports."""
+        mav = self._mav_conn()
+        if mav is None or not getattr(mav, "enabled", False):
+            return False
+        if getattr(mav, "connection_string", None):
+            return False
+        try:
+            if mav.is_vehicle_alive():
+                return False
+        except Exception:
+            return False
+        return int(getattr(mav, "attempts", 0) or 0) < 4
+
+    def _uxrce_conflicts_with_mav(self) -> bool:
+        if not self._uxrce_transport.startswith("serial "):
+            return False
+        try:
+            tokens = shlex.split(self._uxrce_transport)
+            idx = tokens.index("-D")
+            dev = tokens[idx + 1]
+        except (ValueError, IndexError):
+            return False
+        excluded = _excluded_serial_paths(self._active_mav_targets())
+        if not excluded:
+            return False
+        try:
+            real = os.path.realpath(dev)
+        except OSError:
+            real = dev
+        return dev in excluded or real in excluded
+
+    def _uxrce_candidates_for_runtime(self) -> tuple[list[list[str]], bool]:
+        ports = [] if self._is_mav_auto_probing() else None
+        return build_uxrce_candidates(
+            mav_target=self._active_mav_targets(),
+            sitl_running=self._is_sitl_running(),
+            ports=ports,
+        )
 
     @staticmethod
     def _is_sitl_running() -> bool:
@@ -801,18 +886,17 @@ class VisionController(QObject):
         except OSError:
             return False
 
-    def _cycle_uxrce_candidate(self) -> None:
+    def _cycle_uxrce_candidate(self, force: bool = False) -> None:
         agent_bin = self._find_micro_xrce_agent()
         if not agent_bin:
             return
-        candidates, auto = build_uxrce_candidates(
-            mav_target=self._active_mav_target(),
-            sitl_running=self._is_sitl_running(),
-        )
-        if not auto or len(candidates) <= 1:
+        candidates, auto = self._uxrce_candidates_for_runtime()
+        if not auto or not candidates:
+            return
+        if len(candidates) <= 1 and not force:
             return
         self._uxrce_candidates = candidates
-        self._uxrce_idx = (self._uxrce_idx + 1) % len(self._uxrce_candidates)
+        self._uxrce_idx = 0 if len(candidates) <= 1 else (self._uxrce_idx + 1) % len(self._uxrce_candidates)
         self._start_uxrce_candidate(agent_bin, self._uxrce_candidates[self._uxrce_idx])
 
     def _ensure_micro_xrce_agent(self) -> None:
@@ -832,10 +916,7 @@ class VisionController(QObject):
         if self._uxrce_proc is not None and self._uxrce_proc.poll() is None:
             return
 
-        candidates, auto = build_uxrce_candidates(
-            mav_target=self._active_mav_target(),
-            sitl_running=self._is_sitl_running(),
-        )
+        candidates, auto = self._uxrce_candidates_for_runtime()
         self._uxrce_candidates = candidates
         self._uxrce_auto = auto
         self._uxrce_idx = 0
