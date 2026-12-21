@@ -1,4 +1,6 @@
+import threading
 import time
+from collections import deque
 
 from pymavlink import mavutil
 
@@ -7,14 +9,18 @@ class MissionUploader:
     def __init__(self, mav_conn):
         self.mav_conn = mav_conn
 
-        self.request_queue = []
-        self.ack_queue = []
+        self._cv = threading.Condition()
+        self.request_queue = deque()
+        self.ack_queue = deque()
 
         self.command_map = {
             "WAYPOINT": mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+            "LOITER": mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM,
+            "LOITER_TIME": mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME,
             "LAND": mavutil.mavlink.MAV_CMD_NAV_LAND,
             "RTL": mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
-            "TAKEOFF": mavutil.mavlink.MAV_CMD_NAV_TAKEOFF
+            "TAKEOFF": mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+            "LOITER_TO_ALT": mavutil.mavlink.MAV_CMD_NAV_LOITER_TO_ALT,
         }
 
         # Human-readable names for MISSION_ACK failure codes so the operator
@@ -86,22 +92,76 @@ class MissionUploader:
 
     def handle_message(self, msg):
         msg_type = msg.get_type()
-
-        if msg_type in ["MISSION_REQUEST", "MISSION_REQUEST_INT"]:
-            self.request_queue.append(msg)
-
-        elif msg_type == "MISSION_ACK":
-            self.ack_queue.append(msg)
+        if msg_type not in ("MISSION_REQUEST", "MISSION_REQUEST_INT", "MISSION_ACK"):
+            return
+        mission_type = getattr(msg, "mission_type", mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        if mission_type != mavutil.mavlink.MAV_MISSION_TYPE_MISSION:
+            return
+        with self._cv:
+            if msg_type == "MISSION_ACK":
+                self.ack_queue.append(msg)
+            else:
+                self.request_queue.append(msg)
+            self._cv.notify_all()
 
     def _request_cb(self, msg):
-        self.request_queue.append(msg)
+        with self._cv:
+            self.request_queue.append(msg)
+            self._cv.notify_all()
 
     def _ack_cb(self, msg):
-        self.ack_queue.append(msg)
+        with self._cv:
+            self.ack_queue.append(msg)
+            self._cv.notify_all()
+
+    def _send_item(self, ts, tc, seq, wp, use_int: bool) -> bool:
+        cmd = str(wp.get("command", "WAYPOINT")).upper()
+        mav_cmd = self.command_map.get(cmd, mavutil.mavlink.MAV_CMD_NAV_WAYPOINT)
+        p1, p2, p3, p4, use_coords = self._mission_item_params(mav_cmd)
+        frame = (
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT
+            if use_coords
+            else mavutil.mavlink.MAV_FRAME_MISSION
+        )
+        alt = float(wp["alt"]) if use_coords else float("nan")
+        if use_int:
+            return bool(self.mav_conn.send_mavlink(
+                "mission_item_int_send",
+                ts,
+                tc,
+                seq,
+                frame,
+                mav_cmd,
+                1 if seq == 0 else 0,
+                1,
+                p1, p2, p3, p4,
+                # PX4 rejects coordinate values on param-less commands
+                # (e.g. RTL): it expects INT32_MAX lat/lon and NaN alt.
+                round(wp["lat"] * 1e7) if use_coords else 2147483647,
+                round(wp["lon"] * 1e7) if use_coords else 2147483647,
+                alt,
+                mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+            ))
+        return bool(self.mav_conn.send_mavlink(
+            "mission_item_send",
+            ts,
+            tc,
+            seq,
+            frame,
+            mav_cmd,
+            1 if seq == 0 else 0,
+            1,
+            p1, p2, p3, p4,
+            float(wp["lat"]) if use_coords else 0.0,
+            float(wp["lon"]) if use_coords else 0.0,
+            alt,
+            mavutil.mavlink.MAV_MISSION_TYPE_MISSION,
+        ))
 
     def upload_mission(self, mission):
-        self.request_queue.clear()
-        self.ack_queue.clear()
+        with self._cv:
+            self.request_queue.clear()
+            self.ack_queue.clear()
 
         count = len(mission)
         print(f"Uploading {count} mission items...")
@@ -110,79 +170,61 @@ class MissionUploader:
         if not master:
             return {"error": "No MAVLink connection"}
 
-        self.mav_conn.send_mavlink(
+        if not self.mav_conn.send_mavlink(
             "mission_count_send",
             ts,
             tc,
             count,
             mavutil.mavlink.MAV_MISSION_TYPE_MISSION
-        )
+        ):
+            return {"error": "Failed to send mission count (not connected)"}
 
         retries = 0
-        last_activity = time.time()
+        last_activity = time.monotonic()
+        last_req = None  # (seq, use_int) of last item sent
 
         while True:
-            # Always refresh connection
             master, ts, tc = self._get_master()
             if not master:
                 return {"error": "Connection lost during upload"}
 
-            # REQUEST HANDLING 
-            if self.request_queue:
-                msg = self.request_queue.pop(0)
-                seq = msg.seq
+            with self._cv:
+                if not self.request_queue and not self.ack_queue:
+                    self._cv.wait(timeout=0.5)
+                req_msg = self.request_queue.popleft() if self.request_queue else None
+                ack_msg = self.ack_queue.popleft() if (req_msg is None and self.ack_queue) else None
+
+            if req_msg is not None:
+                seq = req_msg.seq
                 retries = 0
-                last_activity = time.time()
+                last_activity = time.monotonic()
 
                 if seq >= count:
                     return {"error": f"Invalid seq requested: {seq}"}
 
-                wp = mission[seq]
-                cmd = wp.get("command", "WAYPOINT")
-                mav_cmd = self.command_map.get(
-                    cmd,
-                    mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
-                )
+                use_int = req_msg.get_type() == "MISSION_REQUEST_INT"
+                last_req = (seq, use_int)
+                if not self._send_item(ts, tc, seq, mission[seq], use_int):
+                    return {"error": "Connection lost while sending mission item"}
 
-                p1, p2, p3, p4, use_coords = self._mission_item_params(mav_cmd)
-
-                self.mav_conn.send_mavlink(
-                    "mission_item_int_send",
-                    ts,
-                    tc,
-                    seq,
-                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-                    mav_cmd,
-                    1 if seq == 0 else 0,
-                    1,
-                    p1, p2, p3, p4,
-                    # PX4 rejects coordinate values on param-less commands
-                    # (e.g. RTL): it expects INT32_MAX lat/lon and NaN alt.
-                    int(wp["lat"] * 1e7) if use_coords else 2147483647,
-                    int(wp["lon"] * 1e7) if use_coords else 2147483647,
-                    float(wp["alt"]) if use_coords else float('nan'),
-                    mavutil.mavlink.MAV_MISSION_TYPE_MISSION
-                )
-
-            # ACK HANDLING 
-            elif self.ack_queue:
-                ack = self.ack_queue.pop(0)
-
-                if ack.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
+            elif ack_msg is not None:
+                if ack_msg.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
                     return {"status": "Mission uploaded"}
 
-                name = self.ack_names.get(ack.type, f"CODE_{ack.type}")
+                name = self.ack_names.get(ack_msg.type, f"CODE_{ack_msg.type}")
                 return {"error": f"Mission rejected ({name})"}
 
-            # TIMEOUT HANDLING
-            else:
-                time.sleep(0.05)
-
-                # timeout based on activity
-                if time.time() - last_activity > 5:
-                    retries += 1
-                    last_activity = time.time()
-                    print(f"[MISSION] Retry timeout {retries}")
-
-                if retries > 5:
+            elif time.monotonic() - last_activity > 5.0:
+                retries += 1
+                last_activity = time.monotonic()
+                print(f"[MISSION] Retry timeout {retries}")
+                if retries > 3:
                     return {"error": "Mission upload timeout"}
+                if last_req is None:
+                    self.mav_conn.send_mavlink(
+                        "mission_count_send",
+                        ts, tc, count, mavutil.mavlink.MAV_MISSION_TYPE_MISSION
+                    )
+                else:
+                    seq, use_int = last_req
+                    self._send_item(ts, tc, seq, mission[seq], use_int)

@@ -30,7 +30,7 @@ from app.bridge.settings import app_settings
 DEFAULT_HOME = (47.397742, 8.545594)  # PX4 SITL Zurich home
 DEFAULT_WP_ALT = 30.0
 
-COMMANDS = ("WAYPOINT", "TAKEOFF", "LAND", "RTL", "ORBIT", "SURVEY", "LOITER_TO_ALT")
+COMMANDS = ("WAYPOINT", "TAKEOFF", "LAND", "RTL", "ORBIT", "SURVEY", "LOITER", "LOITER_TIME", "LOITER_TO_ALT")
 
 _EARTH_RADIUS_M = 6378137.0  # web MissionPlanner.tsx offsetToLatLon
 
@@ -252,12 +252,9 @@ class MissionController(QObject):
             return
         command = event.get("command", "")
         if command in _PLANNER_COMMANDS:
-            self._last_result = {"command": command, "result": event.get("result")}
-            self.lastResultChanged.emit()
             result = event.get("result") or {}
-            # Adopt the vehicle's mission after a successful round-trip. The
-            # backend returns {"mission": [...]} / {"fence": [...]} without a
-            # "success" key, so keying on it meant downloads were never adopted.
+            # Adopt the vehicle's mission before emitting lastResultChanged so
+            # QML status labels read the updated Mission.waypoints.length.
             ok = "error" not in result
             if command == "MISSION_DOWNLOAD" and ok:
                 items = result.get("mission")
@@ -280,7 +277,9 @@ class MissionController(QObject):
                         self._fence = []          # vehicle sent a malformed vertex
                     self._save()
                     self.fenceChanged.emit()
-            elif command == "ORBIT":
+            self._last_result = {"command": command, "result": event.get("result")}
+            self.lastResultChanged.emit()
+            if command == "ORBIT":
                 result = event.get("result") or {}
                 if not result.get("error"):
                     # web parity: visualize the active orbit on both maps
@@ -703,6 +702,8 @@ class MissionController(QObject):
             self.lastResultChanged.emit()
             return False
         for wp in self._waypoints:
+            if str(wp.get("command", "")).upper() == "RTL":
+                continue
             if not point_inside_fence(wp["lat"], wp["lon"], self._fence):
                 self._last_result = {"command": "VALIDATE",
                                      "result": {"success": False,

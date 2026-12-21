@@ -351,9 +351,11 @@ GlassPanel {
                 ctx.lineWidth = 2.5
                 ctx.setLineDash([6, 6])
                 ctx.beginPath()
+                var startedPath = false
                 for (var w = 0; w < wps.length; w++) {
+                    if (wps[w].command === "RTL") continue
                     var p = toScreen(wps[w].lat, wps[w].lon)
-                    if (w === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y)
+                    if (!startedPath) { ctx.moveTo(p.x, p.y); startedPath = true } else ctx.lineTo(p.x, p.y)
                 }
                 ctx.stroke()
                 ctx.setLineDash([])
@@ -481,6 +483,7 @@ GlassPanel {
             required property var modelData
             required property int index
             readonly property bool selected: index === Mission.selectedIndex
+            visible: modelData.command !== "RTL"
             z: 3                       // Repeater.z does not reach delegates; the canvas (z:1) drew over markers
             width: selected ? 30 : 26; height: width; radius: width / 2
             color: modelData.command === "TAKEOFF" ? Token.color_status_ok

@@ -215,7 +215,7 @@ def telemetry_worker(
             if connection_alive and not link_alive():
                 now = time.time()
                 connection_alive = False
-                shared_state.update(connected=False)
+                shared_state.update(connected=False, gps={}, nav={})
                 for key in state:
                     state[key] = None       # never show stale data after a drop
                 health_state.update(ready=False, reason="LINK", message="Vehicle not connected")
@@ -388,6 +388,7 @@ def telemetry_worker(
                 "cog": msg.cog / 100.0 if msg.cog != UINT16_MAX else None,
                 "vel": msg.vel / 100.0 if msg.vel != UINT16_MAX else None,
             }
+            shared_state.update(gps=state["gps_raw"])
             # Update map coordinates as soon as GPS has >= 2D fix (acquiring or 3D)
             # when EKF GLOBAL_POSITION_INT is not yet publishing a valid position.
             if fix_type >= 2 and _valid_lat_lon(getattr(msg, "lat", None), getattr(msg, "lon", None)):
@@ -541,7 +542,7 @@ def telemetry_worker(
         if now - last_publish_time >= publish_interval:
             if connection_alive and not link_alive():
                 connection_alive = False
-                shared_state.update(connected=False)
+                shared_state.update(connected=False, gps={}, nav={})
 
             vel = state.get("velocity")
             if vel and mono - stamps.get("velocity", mono) > VELOCITY_STALE_S:
@@ -587,13 +588,23 @@ def telemetry_worker(
             flow_ok = bool(flow_s and flow_s.get("quality", 0) > 0)
             rf_ok = bool(rf_s and rf_s.get("valid", False))
             est_rel_ok = bool(est_s and (est_s.get("pos_horiz_rel") or est_s.get("vel_horiz")))
-            local_pos_ok = bool(lpos_s) and (est_s is None or est_rel_ok or est_s.get("pos_horiz_abs"))
+            est_abs_ok = bool(est_s and est_s.get("pos_horiz_abs"))
+            local_pos_ok = bool(lpos_s) and (est_s is None or est_rel_ok or est_abs_ok)
 
             if gps_ok and mono - last_gps_ok_time > GPS_OK_TIMEOUT_S:
                 gps_ok = False
 
+            has_global_est = (
+                global_pos_valid_ts > 0
+                and (mono - global_pos_valid_ts <= GPS_RAW_STALE_S)
+                and (est_abs_ok or state.get("gps_raw") is None)
+            )
+            global_pos_ok = gps_ok or has_global_est
+
             if gps_ok:
                 nav_source = "GPS+FLOW" if (flow_ok and rf_ok) else "GPS"
+            elif has_global_est:
+                nav_source = "GLOBAL"
             elif (flow_ok or est_rel_ok) and local_pos_ok:
                 nav_source = "FLOW+RNG" if rf_ok else "FLOW"
             elif local_pos_ok:
@@ -604,10 +615,13 @@ def telemetry_worker(
             state["nav"] = {
                 "source": nav_source,
                 "gps_ok": gps_ok,
+                "global_pos_ok": global_pos_ok,
                 "flow_ok": flow_ok,
                 "rangefinder_ok": rf_ok,
                 "local_pos_ok": local_pos_ok,
             }
+            if connection_alive:
+                shared_state.update(gps=state.get("gps_raw") or {}, nav=state["nav"])
 
             # A kill that has landed (disarmed, on the ground) clears itself; it
             # must not strand the HUD in NOT READY until the next arm.

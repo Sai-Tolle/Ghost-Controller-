@@ -13,8 +13,10 @@ class SharedState:
         self.lon = None
         self.yaw = None
         self.connected = False
+        self.gps = {}
+        self.nav = {}
 
-    def update(self, state=None, armed=None, mode=None, altitude=None, lat=None, lon=None, yaw=None, connected=None):
+    def update(self, state=None, armed=None, mode=None, altitude=None, lat=None, lon=None, yaw=None, connected=None, gps=None, nav=None):
         with self._lock:
             if state is not None:
                 self.state = state
@@ -32,6 +34,10 @@ class SharedState:
                 self.yaw = yaw
             if connected is not None:
                 self.connected = connected
+            if gps is not None:
+                self.gps = dict(gps)
+            if nav is not None:
+                self.nav = dict(nav)
 
     def get(self):
         with self._lock:
@@ -43,5 +49,7 @@ class SharedState:
                 "lat": self.lat,
                 "lon": self.lon,
                 "yaw": self.yaw,
-                "connected": self.connected
+                "connected": self.connected,
+                "gps": dict(self.gps),
+                "nav": dict(self.nav),
             }

@@ -19,15 +19,19 @@ class MissionSafety:
         preflight = self.preflight.run_preflight()
 
         if not preflight["can_arm"]:
+            checks = preflight.get("checks") or []
+            failed = next((c for c in checks if c.get("status") == "FAIL"), None)
+            reason = (failed or {}).get("reason") or "SYSTEM_NOT_READY"
             issues.append({
                 "type": "PREFLIGHT",
                 "reason": "SYSTEM_NOT_READY",
+                "message": f"Preflight check failed ({reason})",
                 "details": preflight
             })
 
         # GPS-DENIED COMPATIBILITY CHECK:
-        # Standard MISSION_ITEM_INT uploads use MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
-        # which requires a 3D GPS fix (or at least valid GPS aiding).
+        # Standard MISSION_ITEM_INT uploads use MAV_FRAME_GLOBAL_RELATIVE_ALT
+        # which requires a 3D GPS fix or active global position estimate.
         shared = getattr(self.preflight, "shared_state", None)
         needs_coords = any(
             isinstance(wp, dict) and wp.get("command") != "RTL"
@@ -36,14 +40,17 @@ class MissionSafety:
         if shared is not None and needs_coords:
             st = shared.get()
             fix_type = (st.get("gps") or {}).get("fix_type", 0)
-            gps_ok = bool((st.get("nav") or {}).get("gps_ok")) or (
-                isinstance(fix_type, (int, float)) and fix_type >= 3
+            nav = st.get("nav") or {}
+            gps_ok = (
+                bool(nav.get("gps_ok"))
+                or bool(nav.get("global_pos_ok"))
+                or (isinstance(fix_type, (int, float)) and fix_type >= 3)
             )
             if st.get("connected") and not gps_ok:
                 issues.append({
                     "type": "PREFLIGHT",
                     "reason": "GPS_REQUIRED_FOR_GLOBAL_MISSION",
-                    "message": "Global waypoint mission requires a 3D GPS fix; use Local Guided / Nudge / Traceback without GPS.",
+                    "message": "Global waypoint mission requires a 3D GPS fix or global position estimate; use Local Guided / Nudge / Traceback without GPS.",
                 })
 
         # WAYPOINT VALIDATION
