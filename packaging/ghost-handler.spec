@@ -31,12 +31,14 @@ def _ros_ws_datas():
     if WINDOWS:
         return []
     out = []
+    skip_base = {"__pycache__", ".git"}
     for sub in ("src", "install", "models"):
         root = APP_ROOT / "ros_ws" / sub
         if not root.exists():
             continue
+        ignored = skip_base | ({"build", "install", "log"} if sub == "src" else set())
         for path in root.rglob("*"):
-            if not path.is_file() or any(p in path.parts for p in ("__pycache__", ".git", "build", "install", "log")):
+            if not path.is_file() or any(p in path.relative_to(root).parts for p in ignored):
                 continue
             if path.suffix == ".pyc":
                 continue

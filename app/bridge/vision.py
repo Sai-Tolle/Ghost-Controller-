@@ -38,7 +38,10 @@ def _resolve_vision_ws() -> Path:
     candidates.append(Path(__file__).resolve().parents[2] / "ros_ws")
     candidates.append(Path.home() / "px4_vision_ws")
     for cand in candidates:
-        if (cand / "install" / "local_setup.bash").exists() or (cand / "src").exists():
+        if (cand / "install" / "local_setup.bash").exists():
+            return cand
+    for cand in candidates:
+        if (cand / "src").exists():
             return cand
     return candidates[-1]
 

@@ -30,6 +30,7 @@ Item {
         : ""
 
     function setTool(t) {
+        wpAlt.commitAndUnfocus()
         tool = (tool === t) ? "" : t
         if (tool !== "survey") surveyCenterSet = false
         surveyCanvas.requestPaint()
@@ -58,6 +59,7 @@ Item {
         selectedFenceIndex = index
     }
     function resetInteraction() {
+        wpAlt.commitAndUnfocus()
         tool = ""
         surveyCenterSet = false
         selectedFenceIndex = -1
@@ -348,17 +350,95 @@ Item {
             }
             LabeledNumber {
                 id: wpAlt
+                objectName: "wpAltInput"
                 title: "Altitude (m)"
-                onCommitted: { var v = parseFloat(value); if (!isNaN(v)) Mission.setWaypointAlt(Mission.selectedIndex, v) }
-                Binding on value {
-                    when: !wpAlt.field.activeFocus
-                    value: wpCol.parent.wp ? String(wpCol.parent.wp.alt) : ""
+                property int editingSeq: -1
+                property bool _syncing: false
+
+                function syncFromSelected() {
+                    _syncing = true
+                    var wps = Mission.waypoints
+                    var idx = Mission.selectedIndex
+                    value = (idx >= 0 && idx < wps.length) ? String(wps[idx].alt) : ""
+                    editingSeq = idx
+                    _syncing = false
                 }
+
+                function commitAlt(targetSeq) {
+                    if (_syncing) return
+                    var seq = (targetSeq !== undefined && targetSeq >= 0) ? targetSeq
+                            : (editingSeq >= 0 ? editingSeq : Mission.selectedIndex)
+                    if (seq < 0 || seq >= Mission.waypoints.length) return
+                    var v = parseFloat(value)
+                    if (!isNaN(v) && isFinite(v)) Mission.setWaypointAlt(seq, v)
+                }
+
+                function commitAndUnfocus() {
+                    if (field.activeFocus) {
+                        commitAlt(editingSeq)
+                        _syncing = true
+                        field.focus = false
+                        _syncing = false
+                        syncFromSelected()
+                    }
+                }
+
+                onValueChanged: {
+                    if (!_syncing && field.activeFocus) {
+                        if (editingSeq < 0) editingSeq = Mission.selectedIndex
+                        commitAlt(editingSeq)
+                    }
+                }
+                onCommitted: {
+                    if (!_syncing) {
+                        commitAlt(editingSeq)
+                        _syncing = true
+                        field.focus = false
+                        _syncing = false
+                        syncFromSelected()
+                    }
+                }
+                Connections {
+                    target: wpAlt.field
+                    function onActiveFocusChanged() {
+                        if (wpAlt._syncing) return
+                        if (wpAlt.field.activeFocus) {
+                            wpAlt.editingSeq = Mission.selectedIndex
+                        } else {
+                            wpAlt.commitAlt(wpAlt.editingSeq)
+                            wpAlt.syncFromSelected()
+                        }
+                    }
+                }
+                Connections {
+                    target: Mission
+                    function onSelectionChanged() {
+                        if (wpAlt.field.activeFocus) {
+                            wpAlt.commitAlt(wpAlt.editingSeq)
+                            wpAlt._syncing = true
+                            wpAlt.field.focus = false
+                            wpAlt._syncing = false
+                        }
+                        wpAlt.syncFromSelected()
+                    }
+                    function onWaypointsChanged() {
+                        if (!wpAlt.field.activeFocus) {
+                            wpAlt.syncFromSelected()
+                        }
+                    }
+                }
+                Component.onCompleted: syncFromSelected()
             }
             TextButton {
                 width: parent.width; height: 30
                 label: "Delete Waypoint"; icon: "trash"; tone: "danger"
-                onClicked: { Mission.deleteWaypoint(Mission.selectedIndex); Mission.selectWaypoint(-1) }
+                onClicked: {
+                    wpAlt._syncing = true
+                    wpAlt.field.focus = false
+                    wpAlt._syncing = false
+                    Mission.deleteWaypoint(Mission.selectedIndex)
+                    Mission.selectWaypoint(-1)
+                }
             }
         }
     }
@@ -491,6 +571,7 @@ Item {
 
     // ---- logic ----
     function uploadMission() {
+        wpAlt.commitAndUnfocus()
         if (!Mission.validateMission()) return
         setStatus("Uploading mission…")
         Mission.upload()
@@ -502,6 +583,7 @@ Item {
         Mission.uploadFence()
     }
     function exportMission() {
+        wpAlt.commitAndUnfocus()
         if (Mission.waypoints.length < 1) { setStatus("Nothing to export", false); return }
         missionExportDialog.open()
     }

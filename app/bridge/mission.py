@@ -379,6 +379,26 @@ class MissionController(QObject):
         if not self._waypoints and self._home_set:
             self.addWaypointAt(self._home[0] + 0.0008, self._home[1] + 0.0008)
 
+    def _default_alt(self) -> float:
+        """Default altitude for newly added waypoints:
+        - Subsequent waypoints inherit the last positive waypoint altitude so
+          setting TAKEOFF to e.g. 5 m keeps following waypoints at 5 m instead
+          of climbing back to 30 m.
+        - Initial TAKEOFF honors a user-configured Takeoff altitude
+          (vehicle/takeoffAlt in QSettings) when present, else DEFAULT_WP_ALT.
+        """
+        for wp in reversed(self._waypoints):
+            alt = wp.get("alt", 0.0)
+            if isinstance(alt, (int, float)) and math.isfinite(alt) and alt > 0.0:
+                return float(alt)
+        raw = self._settings.value("vehicle/takeoffAlt", None)
+        if raw is not None:
+            try:
+                return _finite(raw, 1.0, MAX_ALT_M)
+            except (TypeError, ValueError):
+                pass
+        return DEFAULT_WP_ALT
+
     @Slot(float, float)
     def addWaypointAt(self, lat: float, lon: float) -> int:
         wp = {
@@ -386,7 +406,7 @@ class MissionController(QObject):
             "command": "TAKEOFF" if not self._waypoints else "WAYPOINT",
             "lat": round(float(lat), 7),
             "lon": round(float(lon), 7),
-            "alt": DEFAULT_WP_ALT,
+            "alt": self._default_alt(),
         }
         self._waypoints.append(wp)
         self._selected = len(self._waypoints) - 1
