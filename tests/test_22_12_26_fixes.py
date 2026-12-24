@@ -454,14 +454,41 @@ def test_qml_divergence_and_virtual_stick() -> None:
     _check(raw_marker is not None and raw_marker.property("visible") is True,
            "MapView displays rawGpsMarker when EKF diverges from Raw GPS")
 
-    # Switch back and verify HUD roll/pitch/yaw reactivity (without throttle gauge)
+    # Full map hides main BottomFlightPod so MapView's mapCompass is unobstructed
+    map_screen = root.findChild(QObject, "mapCompass")
+    _check(map_screen is not None and map_screen.property("visible") is True,
+           "Full MapView displays mapCompass cleanly")
+    full_map_pods = [p for p in root.findChildren(QObject, "bottomFlightPod") if p.property("visible") is True and p.parent() is not None and "MapScreen" in p.parent().metaObject().className()]
+    _check(len(full_map_pods) == 0, "Main BottomFlightPod hidden in full map mode")
+
+    # Switch back and verify HUD roll/pitch/yaw reactivity (without throttle gauge),
+    # mapBtn fixed position across hudTapes toggles, and hidden compass inside miniMapCard
     root.setProperty("viewMode", "flight")
     tm.ingest_frame({
         "connected": True, "armed": True, "mode": "ALTCTL", "state": "ACTIVE",
         "speed": 9.4, "altitude": 48.0, "climb": 2.4, "heading": 142.0,
         "roll": -18.0, "pitch": 9.0, "yawspeed": 26.0, "throttle": 78,
+        "lat": 47.397742, "lon": 8.545594,
         "ready": True, "health_reason": "OK", "health_message": "System ready",
     })
+    app.processEvents()
+    map_btn = root.findChild(QObject, "mapBtn")
+    _check(map_btn is not None, "FlightView has mapBtn")
+    x_before = float(map_btn.property("x"))
+    refs["thm"].setHudTapes(not refs["thm"].hudTapes)
+    app.processEvents()
+    x_after = float(map_btn.property("x"))
+    refs["thm"].setHudTapes(not refs["thm"].hudTapes)
+    app.processEvents()
+    _check(abs(x_before - x_after) < 0.5, f"mapBtn stays fixed in corner when tapes toggle ({x_before} vs {x_after})")
+    flight_view = map_btn.parent()
+    flight_view.setProperty("miniMapOpen", True)
+    app.processEvents()
+    mini_card = root.findChild(QObject, "miniMapCard")
+    mini_compass = mini_card.findChild(QObject, "mapCompass") if mini_card is not None else None
+    _check(mini_compass is not None and mini_compass.property("visible") is False,
+           "Mini-map hides compass inside compact preview")
+    flight_view.setProperty("miniMapOpen", False)
     app.processEvents()
     _check(root.findChild(QObject, "throttleHudGauge") is None,
            "ThrottleHudGauge removed cleanly from HUD")

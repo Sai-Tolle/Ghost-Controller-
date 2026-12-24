@@ -263,7 +263,7 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 16
         anchors.right: parent.right
-        anchors.rightMargin: Theme.hudTapes && root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.rightMargin: 16
         color: mapTap.pressed ? Token.color_ui_glassStrong : Token.color_ui_glass
         border.width: 1
         border.color: mapHover.hovered ? Token.color_ui_lineStrong : Token.color_ui_line
@@ -286,7 +286,7 @@ Item {
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 14
         anchors.right: parent.right
-        anchors.rightMargin: Theme.hudTapes && root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.rightMargin: 16
         width: 266; height: 172; radius: 14
         color: Token.color_ui_glassStrong
         border.width: 1; border.color: Token.color_ui_lineStrong
@@ -300,6 +300,7 @@ Item {
             sourceComponent: MapView {
                 enabled: false
                 plannerMode: false
+                showCompass: false
             }
         }
         Rectangle {

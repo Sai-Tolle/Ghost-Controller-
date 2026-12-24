@@ -15,6 +15,7 @@ GlassPanel {
 
     // ---- API ---------------------------------------------------------------
     property bool plannerMode: false          // render mission plan + fence
+    property bool showCompass: true           // disabled inside FlightView's compact mini-map
     property bool addWaypointArmed: false     // next map click adds a waypoint
     property bool addFenceArmed: false        // next map click adds a fence point
     property bool deleteArmed: false          // next marker click deletes it
@@ -824,13 +825,15 @@ GlassPanel {
         updateWorld()
     }
 
-    // ---- compass (bottom centre) ---------------------------------------------------------
+    // ---- compass (bottom centre, full map mode only) ------------------------------------
     Compass {
-        visible: mapPanel.hasMapDisplay
+        id: mapCompass
+        objectName: "mapCompass"
+        visible: mapPanel.hasMapDisplay && mapPanel.showCompass
         width: 92; height: 92
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 40
+        anchors.bottomMargin: 28
         z: 5
         heading: Telemetry.telemetry.heading
     }

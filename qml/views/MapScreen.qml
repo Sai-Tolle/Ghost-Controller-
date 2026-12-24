@@ -239,18 +239,9 @@ Item {
         }
     }
 
-    // ---- bottom-centre unified Speed / Compass / Altitude pod ------------------------------
-    BottomFlightPod {
-        visible: !root.plannerMode
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.horizontalCenterOffset: root.width < 1260 ? 24 : 34
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 16
-        z: 12
-        tm: root.tm
-        linked: Boolean(root.tm.connected)
-        heading: Number(root.tm.heading || 0)
-        compact: root.width < 1260
-    }
+    // Note: full map mode uses MapView's own bottom-centre Compass; the main
+    // BottomFlightPod is hidden here (shown only in the main FlightView) so it
+    // does not overshadow the map compass.
 
     // ---- OFFLINE + PLANNER + collapse (top right) ---------------------------------------------
     Row {
