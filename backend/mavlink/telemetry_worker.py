@@ -125,7 +125,7 @@ def telemetry_worker(
     state: dict[str, dict[str, Any] | None] = {
         "attitude": None, "position": None, "raw_position": None,
         "battery": None, "heartbeat": None,
-        "gps_raw": None, "signal": None, "velocity": None,
+        "gps_raw": None, "signal": None, "velocity": None, "vfr_hud": None,
         "optical_flow": None, "rangefinder": None, "local_position": None,
         "estimator": None, "nav": None,
     }
@@ -287,7 +287,12 @@ def telemetry_worker(
 
         if msg_type == "ATTITUDE":
             yaw_deg = (msg.yaw * 180.0 / 3.141592653589793) % 360.0
-            state["attitude"] = {"roll": msg.roll, "pitch": msg.pitch, "yaw": msg.yaw}
+            state["attitude"] = {
+                "roll": msg.roll,
+                "pitch": msg.pitch,
+                "yaw": msg.yaw,
+                "yawspeed": float(getattr(msg, "yawspeed", 0.0) or 0.0),
+            }
             shared_state.update(yaw=yaw_deg)
 
         elif msg_type == "GLOBAL_POSITION_INT":
@@ -578,6 +583,12 @@ def telemetry_worker(
             estimator_ts = mono
 
         elif msg_type == "VFR_HUD":
+            thr = getattr(msg, "throttle", None)
+            if thr is not None:
+                state["vfr_hud"] = {
+                    "throttle": max(0, min(100, int(thr))),
+                    "airspeed": round(float(getattr(msg, "airspeed", 0.0) or 0.0), 2),
+                }
             # Fallback only while the EKF stream is absent *or has gone stale*
             # (the old one-way latch never resumed VFR_HUD after an EKF drop).
             if mono - ekf_velocity_ts > VELOCITY_STALE_S:

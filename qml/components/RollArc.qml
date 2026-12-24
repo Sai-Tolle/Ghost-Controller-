@@ -7,12 +7,19 @@ Item {
     id: root
 
     property real roll: 0            // deg, right wing down = positive
+    property real yawRate: 0         // deg/s, yaw right = positive (drives slip/skid bar)
     property real maxRoll: 45
+
+    property real _animRoll: roll
+    property real _animYawRate: yawRate
+    Behavior on _animRoll { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+    Behavior on _animYawRate { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
 
     implicitWidth: 300
     implicitHeight: 64
 
-    onRollChanged: arc.requestPaint()
+    on_AnimRollChanged: arc.requestPaint()
+    on_AnimYawRateChanged: arc.requestPaint()
 
     Canvas {
         id: arc
@@ -50,26 +57,41 @@ Item {
                 ctx.stroke()
             }
 
-            // pointer: rides inside the arc at the current bank angle
-            var rr = Math.max(-root.maxRoll, Math.min(root.maxRoll, root.roll))
-            var pa = toRad(rr)
+            // Fixed 0° aircraft centerline lubber mark at top center, plus sky-pointer
+            // sliding at -roll so the bank arrow ALWAYS tilts toward the exact same
+            // side as the PitchLadder zenith (+pitch axis).
+            var rr = Math.max(-root.maxRoll, Math.min(root.maxRoll, root._animRoll))
+            var skyAngle = -rr
+            var pa = toRad(skyAngle)
             ctx.save()
             ctx.translate(cx + (r - 3) * Math.cos(pa), cy + (r - 3) * Math.sin(pa))
-            ctx.rotate(rr * Math.PI / 180)
+            ctx.rotate(skyAngle * Math.PI / 180)
             ctx.globalAlpha = 1
-            ctx.fillStyle = Math.abs(root.roll) > root.maxRoll ? "#FF9F0A" : accent
+            ctx.fillStyle = Math.abs(root._animRoll) > root.maxRoll ? "#FF9F0A" : accent
             ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-6, 10); ctx.lineTo(6, 10); ctx.closePath(); ctx.fill()
+
+            // Slip / yaw-rate skid trapezoid underneath the sky-pointer
+            var slipDx = Math.max(-14, Math.min(14, -(root._animYawRate / 45.0) * 14))
+            ctx.fillStyle = Math.abs(root._animYawRate) > 30 ? "#FF9F0A" : ink
+            ctx.globalAlpha = 0.85
+            ctx.beginPath()
+            ctx.moveTo(slipDx - 6, 12)
+            ctx.lineTo(slipDx + 6, 12)
+            ctx.lineTo(slipDx + 8, 16)
+            ctx.lineTo(slipDx - 8, 16)
+            ctx.closePath()
+            ctx.fill()
             ctx.restore()
         }
     }
 
     Text {
-        visible: Math.abs(root.roll) >= 1.5
+        visible: Math.abs(root._animRoll) >= 1.5
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.horizontalCenterOffset: root.roll > 0 ? 44 : -44
+        anchors.horizontalCenterOffset: root._animRoll < 0 ? 44 : -44
         anchors.top: parent.top
         anchors.topMargin: 22
-        text: Math.abs(root.roll).toFixed(0) + "°"
+        text: Math.abs(root._animRoll).toFixed(0) + "°"
         font.pixelSize: 11; font.weight: Font.DemiBold
         font.features: { "tnum": 1 }
         color: Token.hudInk

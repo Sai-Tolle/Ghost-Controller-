@@ -57,7 +57,9 @@ class SimulatedSource:
             "speed": round(speed, 2),
             "altitude": round(alt, 2),
             "climb": round((alt - prev_alt) / 0.1, 2) if t > 0.1 else 0.0,
-            "heading": round(cog if speed >= COG_MIN_SPEED_MS else (t * 3.6) % 360.0, 1),
+            "heading": round(cog, 1),
+            "yawspeed": 3.6 if connected else 0.0,
+            "throttle": int(_clamp((68 if mode == "TAKEOFF" else 54 + 14 * math.sin(0.35 * t)) if flying else (12 if t > 3.0 else 0), 0, 100)) if connected else -1,
             "roll": round(6.0 * math.sin(0.5 * t), 1) if flying else 0.0,
             "pitch": round(3.0 * math.sin(0.33 * t), 1) if flying else 0.0,
             "lat": round(47.397742 + 0.0001 * math.sin(0.1 * t), 7),
@@ -146,6 +148,7 @@ class BackendRuntimeSource:
         gps = data.get("gps_raw") or {}
         sig = data.get("signal") or {}
         vel = data.get("velocity") or {}
+        vfr = data.get("vfr_hud") or {}
         flow = data.get("optical_flow") or {}
         rf = data.get("rangefinder") or {}
         lpos = data.get("local_position") or {}
@@ -175,6 +178,8 @@ class BackendRuntimeSource:
             "altitude": float(pos.get("alt", 0.0) or 0.0),   # metres above HOME
             "climb": float(vel.get("vertical", 0.0) or 0.0),
             "heading": round(heading, 1),
+            "yawspeed": round(math.degrees(float(att.get("yawspeed", 0.0) or 0.0)), 1) if att else 0.0,
+            "throttle": int(vfr["throttle"]) if vfr.get("throttle") is not None else -1,
             "course": None if course is None else round(course, 1),
             "alt_msl": pos.get("alt_msl"),
             "roll": math.degrees(att.get("roll", 0.0)) if att else 0.0,
@@ -210,7 +215,7 @@ class BackendRuntimeSource:
             "local_pos_ok": bool(nav.get("local_pos_ok", False)),
             "rc_channels": rc,
             "extra": {
-                "battery": bat, "gps_raw": gps, "signal": sig, "velocity": vel,
+                "battery": bat, "gps_raw": gps, "signal": sig, "velocity": vel, "vfr_hud": vfr,
                 "optical_flow": flow, "rangefinder": rf,
                 "local_position": lpos, "estimator": est, "nav": nav, "rc_channels": rc,
             },

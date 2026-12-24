@@ -32,7 +32,10 @@ DEFAULTS = {
     "baud": 57600,
     "auto_connect": True,
 }
-BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1500000]
+BAUDS = [
+    9600, 19200, 38400, 57600, 115200, 230400,
+    460800, 500000, 576000, 921600, 1000000, 1500000, 2000000, 3000000,
+]
 _HOST = re.compile(r"^[A-Za-z0-9.\-:_]{1,253}$")
 
 
@@ -97,8 +100,9 @@ def validate(raw: dict) -> tuple[dict | None, str]:
     if cfg["mode"] == "serial":
         if not cfg["serial_port"]:
             return None, "Pick a serial port"
+    if cfg["mode"] in ("serial", "auto"):
         if not 1200 <= cfg["baud"] <= 4000000:
-            return None, "Baud rate looks wrong"
+            return None, "Baud rate must be 1200–4000000"
     return cfg, ""
 
 
@@ -118,7 +122,10 @@ def apply_at_startup(runtime) -> None:
     cfg, saved = load_link_settings()
     conn = runtime.mav_conn
     if saved:
-        conn.configure(connection_string(cfg), cfg["baud"] if cfg["mode"] == "serial" else None)
+        conn.configure(
+            connection_string(cfg),
+            cfg["baud"] if cfg["mode"] in ("serial", "auto") else None,
+        )
     if not cfg["auto_connect"]:
         conn.set_enabled(False)
 
@@ -239,7 +246,7 @@ class LinkController(QObject):
             return {"ok": False, "error": err}
         relink = (self._runtime is not None and
                   (connection_string(cfg) != connection_string(self._cfg)
-                   or (cfg["mode"] == "serial" and cfg["baud"] != self._cfg["baud"])
+                   or (cfg["mode"] in ("serial", "auto") and cfg["baud"] != self._cfg["baud"])
                    or not self._saved))
         self._cfg, self._saved = cfg, True
         save_link_settings(cfg)
@@ -247,7 +254,10 @@ class LinkController(QObject):
         if self._runtime is not None:
             conn = self._runtime.mav_conn
             if relink:
-                conn.configure(connection_string(cfg), cfg["baud"] if cfg["mode"] == "serial" else None)
+                conn.configure(
+                    connection_string(cfg),
+                    cfg["baud"] if cfg["mode"] in ("serial", "auto") else None,
+                )
             if connect_now:
                 conn.set_enabled(True)
         self._poll()
@@ -273,6 +283,6 @@ class LinkController(QObject):
             return err
         conn = connection_string(cfg)
         if conn is None:
-            return ("auto · tries each serial port at 57600 / 115200, then "
+            return (f"auto · tries serial @ {cfg['baud']} then 57600/115200/921600, then "
                     + os.getenv("MAVLINK_FALLBACK", "udpin:0.0.0.0:14550"))
         return f"{conn} @ {cfg['baud']} baud" if cfg["mode"] == "serial" else conn

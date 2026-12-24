@@ -107,8 +107,9 @@ Item {
         }
     }
 
-    // ---- heading tape + roll scale (top centre; clears the alert banner) --------------
+    // ---- heading tape + yaw turn trend + roll/slip scale (top centre) ----------------
     HeadingTape {
+        id: headingTape
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 22
@@ -116,12 +117,36 @@ Item {
         heading: root.tm.heading
         visible: root.link
     }
+    // Dynamic yaw-rate turn trend ribbon growing left/right under HeadingTape center
+    Item {
+        id: yawTrendRibbon
+        objectName: "yawTrendRibbon"
+        visible: root.link && Math.abs(Number(root.tm.yawspeed || 0)) >= 0.8
+        anchors.horizontalCenter: headingTape.horizontalCenter
+        anchors.top: headingTape.bottom
+        anchors.topMargin: 2
+        width: headingTape.width
+        height: 4
+
+        readonly property real yawRate: Number(root.tm.yawspeed || 0)
+        readonly property real norm: Math.max(-1, Math.min(1, yawRate / 60.0))
+        property real barW: Math.max(4, Math.abs(norm) * Math.min(72, width * 0.25))
+        Behavior on barW { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+
+        Rectangle {
+            height: 3; radius: 1.5
+            width: parent.barW
+            x: parent.norm >= 0 ? parent.width / 2 : (parent.width / 2 - width)
+            color: Math.abs(parent.yawRate) >= 35 ? Token.color_status_warn : Token.color_accent_primary
+        }
+    }
     RollArc {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 104
         width: 300; height: 64
         roll: root.tm.roll
+        yawRate: Number(root.tm.yawspeed || 0)
         visible: root.link
     }
 
@@ -139,30 +164,72 @@ Item {
     }
 
     PitchLadder {
+        id: pitchLadder
         anchors.centerIn: parent
         pitch: root.tm.pitch
+        roll: root.tm.roll
+        heading: root.tm.heading
         showReference: false
         visible: root.link
     }
 
-    Canvas {                                         // bore-sight
+    Canvas {                                         // compact nose datum + reactive Flight Path Vector
+        id: boresightCanvas
+        objectName: "boresightCanvas"
         anchors.centerIn: parent
-        width: 220; height: 40
+        width: 140; height: 110
         visible: root.link
         property color ink: Token.hudInk
         property color shadow: Token.hudInkShadow
+        property color fpvColor: Token.color_status_lime
+        property real climb: Number(root.tm.climb || 0)
+        property real speed: Number(root.tm.speed || 0)
+        property real pitch: Number(root.tm.pitch || 0)
+        property real roll: Number(root.tm.roll || 0)
+        property real yawRate: Number(root.tm.yawspeed || 0)
+
+        // Compute reactive Flight Path Vector offset:
+        // forward flight uses glide/climb angle gamma = atan2(climb, speed);
+        // hover/slow speed responds directly to climb & yaw turn rate.
+        readonly property real fpvTargetDy: {
+            if (speed >= 1.5) {
+                var gamma = Math.atan2(climb, speed) * 180.0 / Math.PI
+                return Math.max(-34, Math.min(34, (pitch - gamma) * 5.0))
+            }
+            return Math.max(-30, Math.min(30, -climb * 7.0))
+        }
+        readonly property real fpvTargetDx: Math.max(-26, Math.min(26, yawRate * 0.55))
+        property real _fpvDx: fpvTargetDx
+        property real _fpvDy: fpvTargetDy
+        Behavior on _fpvDx { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+        Behavior on _fpvDy { NumberAnimation { duration: 90; easing.type: Easing.OutQuad } }
+
         onInkChanged: requestPaint()
         onShadowChanged: requestPaint()
+        on_FpvDxChanged: requestPaint()
+        on_FpvDyChanged: requestPaint()
         onPaint: {
             var ctx = getContext("2d"); ctx.reset()
             ctx.shadowColor = shadow; ctx.shadowBlur = 5
-            ctx.strokeStyle = ink; ctx.lineWidth = 2.25
             ctx.lineCap = "round"; ctx.lineJoin = "round"
             var cx = width / 2, cy = height / 2
-            ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.stroke()
+
+            // Compact aircraft nose datum (- v -) kept strictly inside PitchLadder gap
+            ctx.strokeStyle = ink; ctx.lineWidth = 2.0
             ctx.beginPath()
-            ctx.moveTo(cx - 100, cy); ctx.lineTo(cx - 50, cy); ctx.lineTo(cx - 50, cy + 10)
-            ctx.moveTo(cx + 100, cy); ctx.lineTo(cx + 50, cy); ctx.lineTo(cx + 50, cy + 10)
+            ctx.moveTo(cx - 24, cy); ctx.lineTo(cx - 9, cy); ctx.lineTo(cx, cy + 7); ctx.lineTo(cx + 9, cy); ctx.lineTo(cx + 24, cy)
+            ctx.stroke()
+
+            // Reactive Flight Path Vector (- o -) responding to pitch, climb, and yaw rate
+            var fx = cx + _fpvDx
+            var fy = cy + _fpvDy
+            ctx.strokeStyle = (Math.abs(_fpvDx) > 1.2 || Math.abs(_fpvDy) > 1.5) ? fpvColor : ink
+            ctx.lineWidth = 1.9
+            ctx.beginPath(); ctx.arc(fx, fy, 5.5, 0, Math.PI * 2); ctx.stroke()
+            ctx.beginPath()
+            ctx.moveTo(fx - 13, fy); ctx.lineTo(fx - 5.5, fy)
+            ctx.moveTo(fx + 5.5, fy); ctx.lineTo(fx + 13, fy)
+            ctx.moveTo(fx, fy - 5.5); ctx.lineTo(fx, fy - 11)
             ctx.stroke()
         }
     }

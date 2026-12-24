@@ -1,28 +1,37 @@
 import QtQuick
 
-// Center pitch ladder + fixed aircraft reference (circle + wings), like the
-// video-first reference HUD. The ladder shifts with pitch; the ±5/±10 bars
-// stay upright (no roll rotation) for a calm, readable overlay.
+// Dynamic Artificial Horizon & Pitch Ladder:
+// Rotates smoothly with bank angle (roll) and translates perpendicular to the
+// horizon with pitch, using an extended 0° horizon bar and horizon-pointing
+// end ticks (standard aviation PFD / HUD convention).
 Canvas {
     id: root
 
-    property real pitch: 0    // deg
-    property real roll: 0     // deg (reserved: ladder stays level like the reference)
+    property real pitch: 0    // deg, nose up = positive
+    property real roll: 0     // deg, right wing down = positive
+    property real heading: 0  // deg, slides yaw ticks along the 0° horizon bar
     property real pxPerDeg: 8
-    // The flight HUD draws its own (white) bore-sight; it turns this one off so
-    // two aircraft symbols are not stacked on each other.
+    // FlightView draws its own bore-sight / flight-path reticle.
     property bool showReference: true
 
-    width: 560
-    height: 420
+    property real _animPitch: pitch
+    property real _animRoll: roll
+    Behavior on _animPitch { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+    Behavior on _animRoll { NumberAnimation { duration: 75; easing.type: Easing.OutQuad } }
+
+    width: 600
+    height: 440
 
     // Operator-chosen HUD ink (Theme ▸ HUD colour) with a contrasting soft
-    // outline; the old fixed white vanished against cloud and snow.
+    // outline so symbology stays readable over sky, cloud, or terrain.
     property color ink: Token.hudInk
     property color shadow: Token.hudInkShadow
     onInkChanged: requestPaint()
     onShadowChanged: requestPaint()
-    onPitchChanged: requestPaint()
+    onHeadingChanged: requestPaint()
+    on_AnimPitchChanged: requestPaint()
+    on_AnimRollChanged: requestPaint()
+
     onPaint: {
         var ctx = getContext("2d")
         ctx.reset()
@@ -30,48 +39,106 @@ Canvas {
         ctx.fillStyle = ink
         ctx.lineWidth = 1.5
         ctx.lineCap = "round"
-        ctx.shadowColor = shadow; ctx.shadowBlur = 4
-        // CSS shorthand: quoted family (multi-word) + generic fallback
-        ctx.font = "500 11px '" + Token.typography_familyUi + "', sans-serif"
+        ctx.lineJoin = "round"
+        ctx.shadowColor = shadow
+        ctx.shadowBlur = 4
+        ctx.font = "600 11px '" + Token.typography_familyUi + "', sans-serif"
 
-        var cy = height / 2 + pitch * pxPerDeg
         var mid = width / 2
-        var gap = 70          // half-gap around the center marker
-        var major = 90        // half-width of major (labelled) bars
+        var centerY = height / 2
+        var clipR = Math.min(width, height) * 0.49
+        var gap = 58          // half-gap around center reticle (clear of rungs)
+        var major = 64        // half-width of major (labelled) bars
 
-        function bar(deg, halfWidth) {
-            var y = cy - deg * pxPerDeg
-            // fade out toward the top/bottom so the ladder dissolves instead of clipping
-            var a = 1 - Math.abs(y - height / 2) / (height / 2)
-            if (a <= 0.02) return
-            ctx.globalAlpha = Math.min(0.9, a * 1.3)
-            // below the horizon: dashed bars (standard HUD convention)
-            ctx.setLineDash(deg < 0 ? [7, 5] : [])
-            ctx.beginPath()
-            ctx.moveTo(mid - gap - 14, y)
-            ctx.lineTo(mid - gap - 14 - halfWidth, y)
-            ctx.stroke()
-            ctx.beginPath()
-            ctx.moveTo(mid + gap + 14, y)
-            ctx.lineTo(mid + gap + 14 + halfWidth, y)
-            ctx.stroke()
+        ctx.save()
+        // Circular HUD field-of-view mask so rotated rungs dissolve smoothly at edges
+        ctx.beginPath()
+        ctx.arc(mid, centerY, clipR, 0, Math.PI * 2)
+        ctx.clip()
+
+        // Rotate world horizon frame opposite to aircraft bank angle
+        ctx.translate(mid, centerY)
+        ctx.rotate(-_animRoll * Math.PI / 180)
+        ctx.translate(-mid, -centerY)
+
+        var cy = centerY + _animPitch * pxPerDeg
+
+        // ---- 0° Extended Artificial Horizon Line + Yaw Ticks ----
+        var ha = Math.max(0, 1 - Math.abs(cy - centerY) / (height * 0.56))
+        if (ha > 0.04) {
+            ctx.globalAlpha = Math.min(0.92, ha * 1.15)
+            ctx.lineWidth = 2.0
             ctx.setLineDash([])
-            if (halfWidth >= major) {
-                ctx.textAlign = "right"
-                ctx.fillText(Math.abs(deg), mid - gap - 22 - halfWidth, y + 4)
-                ctx.textAlign = "left"
-                ctx.fillText(Math.abs(deg), mid + gap + 22 + halfWidth, y + 4)
+            var hInner = gap + 8
+            var hOuter = hInner + major + 48
+            ctx.beginPath()
+            ctx.moveTo(mid - hOuter, cy)
+            ctx.lineTo(mid - hInner, cy)
+            ctx.moveTo(mid + hInner, cy)
+            ctx.lineTo(mid + hOuter, cy)
+            ctx.stroke()
+
+            // Scrolling 15° heading ticks along the 0° horizon bar
+            var hdgPxPerDeg = 4.5
+            var hdg = ((root.heading % 360) + 360) % 360
+            var baseDeg = Math.floor((hdg - 45) / 15) * 15
+            ctx.lineWidth = 1.25
+            for (var hd = baseDeg; hd <= hdg + 45; hd += 15) {
+                var diff = hd - hdg
+                var hx = mid + diff * hdgPxPerDeg
+                var absOff = Math.abs(hx - mid)
+                if (absOff >= hInner + 4 && absOff <= hOuter - 6) {
+                    var normDeg = ((hd % 360) + 360) % 360
+                    var card = normDeg % 90 === 0
+                    ctx.beginPath()
+                    ctx.moveTo(hx, cy)
+                    ctx.lineTo(hx, cy - (card ? 7 : 4))
+                    ctx.stroke()
+                }
             }
         }
 
-        for (var d = -30; d <= 30; d += 5) {
+        function bar(deg, halfWidth) {
+            var y = cy - deg * pxPerDeg
+            var dist = Math.abs(y - centerY)
+            var a = 1 - dist / (height * 0.50)
+            if (a <= 0.03) return
+            ctx.globalAlpha = Math.min(0.92, a * 1.25)
+            ctx.lineWidth = 1.5
+            ctx.setLineDash(deg < 0 ? [7, 5] : [])
+
+            var innerX = gap + 14
+            var outerX = innerX + halfWidth
+            // End-ticks point back toward the horizon line (down for +pitch, up for -pitch)
+            var tickDir = deg > 0 ? 6 : -6
+
+            ctx.beginPath()
+            ctx.moveTo(mid - innerX, y + tickDir)
+            ctx.lineTo(mid - innerX, y)
+            ctx.lineTo(mid - outerX, y)
+            ctx.moveTo(mid + innerX, y + tickDir)
+            ctx.lineTo(mid + innerX, y)
+            ctx.lineTo(mid + outerX, y)
+            ctx.stroke()
+            ctx.setLineDash([])
+
+            if (halfWidth >= major) {
+                var lbl = (deg > 0 ? "+" : "-") + Math.abs(deg)
+                ctx.textAlign = "right"
+                ctx.fillText(lbl, mid - outerX - 8, y + 4)
+                ctx.textAlign = "left"
+                ctx.fillText(lbl, mid + outerX + 8, y + 4)
+            }
+        }
+
+        for (var d = -45; d <= 45; d += 5) {
             if (d === 0) continue
             bar(d, d % 10 === 0 ? major : major * 0.45)
         }
         ctx.globalAlpha = 0.9
 
-        // zenith/nadir arrow above the +30 bar
-        var zy = cy - 30 * pxPerDeg
+        // Zenith arrow above the +45 bar
+        var zy = cy - 45 * pxPerDeg
         if (zy > -20 && zy < height + 20) {
             ctx.beginPath()
             ctx.moveTo(mid, zy - 26)
@@ -80,6 +147,8 @@ Canvas {
             ctx.closePath()
             ctx.fill()
         }
+
+        ctx.restore()
     }
 
     // ---- fixed aircraft reference: circle + wing bars -----------------
@@ -98,7 +167,7 @@ Canvas {
         anchors.rightMargin: 10
         width: 90; height: 2
         color: Token.color_gauge_ladder
-        Rectangle {  // wingtip drop
+        Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.bottom
             width: 2; height: 10

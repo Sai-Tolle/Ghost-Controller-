@@ -169,7 +169,7 @@ Popup {
                     id: autoInfo
                     anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
                     wrapMode: Text.WordWrap; font.pixelSize: 11; color: Token.color_ui_textDim
-                    text: "Automatically scans connected USB/PX4/SiK serial telemetry ports first, then falls back cleanly to UDP 0.0.0.0:14550 (Herelink, WFB-ng, SITL)."
+                    text: "Automatically scans connected USB/PX4/SiK serial ports (trying your configured baud first, then 57600 / 115200 / 921600), then falls back to UDP 0.0.0.0:14550. Pick Serial for direct zero-search connect at any custom baud."
                 }
             }
 
@@ -209,26 +209,162 @@ Popup {
                 visible: root.fMode === "serial"
                 width: parent.width; spacing: 10
                 RowLayout {
+                    id: serialRow
                     width: parent.width; spacing: 10
-                    FormField { id: serialPort; Layout.preferredWidth: 230; title: "Serial Device"; fieldWidth: 230; placeholder: "/dev/ttyACM0" }
+                    FormField {
+                        id: serialPort
+                        Layout.fillWidth: true
+                        title: "Serial Device"
+                        fieldWidth: Math.max(180, serialRow.width - 220)
+                        placeholder: "/dev/ttyACM0"
+                    }
                     Column {
-                        Layout.fillWidth: true; spacing: 4
-                        Text { text: "Baud Rate"; font.pixelSize: 11; color: Token.color_ui_textDim }
+                        id: baud
+                        objectName: "serialBaudField"
+                        property alias text: baudInput.text
+                        readonly property bool isPreset: (Link.baudRates || []).indexOf(parseInt(baudInput.text, 10)) >= 0
+                        Layout.preferredWidth: 210
+                        spacing: 6
+
                         Row {
-                            width: parent.width; spacing: 5
-                            Repeater {
-                                model: [57600, 115200, 460800, 921600]
-                                delegate: TextButton {
-                                    required property var modelData
-                                    width: 68; height: 32
-                                    label: String(modelData)
-                                    tone: baud.text === String(modelData) ? "primary" : "neutral"
-                                    onClicked: baud.text = String(modelData)
+                            spacing: 6
+                            Text {
+                                text: "Baud Rate"
+                                font.pixelSize: Token.typography_size_sm; font.weight: Font.Medium
+                                color: Token.color_ui_textDim
+                            }
+                            Text {
+                                visible: baudInput.text.length > 0 && !baud.isPreset
+                                text: "Custom"
+                                font.pixelSize: 10; font.weight: Font.DemiBold
+                                color: Token.color_accent_primary
+                                y: 1
+                            }
+                        }
+
+                        Item {
+                            id: baudBox
+                            width: parent.width; height: 32
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Token.dimension_radius_sm + 1
+                                color: Token.color_ui_fill
+                                border.width: (baudInput.activeFocus || baudPopup.opened) ? 2 : 1
+                                border.color: (baudInput.activeFocus || baudPopup.opened)
+                                    ? Qt.alpha(Token.color_accent_primary, 0.85)
+                                    : Token.color_ui_line
+                            }
+
+                            TextField {
+                                id: baudInput
+                                objectName: "serialBaudInput"
+                                anchors.left: parent.left
+                                anchors.right: baudDropBtn.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                color: Token.color_ui_text
+                                placeholderText: "Type or pick…"
+                                placeholderTextColor: Token.color_text_disabled
+                                selectionColor: Token.color_accent_primary
+                                selectByMouse: true
+                                font.pixelSize: Token.typography_size_md
+                                font.features: { "tnum": 1 }
+                                leftPadding: 10
+                                rightPadding: 4
+                                inputMethodHints: Qt.ImhDigitsOnly
+                                validator: IntValidator { bottom: 1200; top: 4000000 }
+                                background: Item {}
+                                onAccepted: baudPopup.close()
+                            }
+
+                            Rectangle {
+                                id: baudDropBtn
+                                objectName: "serialBaudDropBtn"
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 2
+                                width: 30
+                                radius: Token.dimension_radius_sm
+                                color: baudDropHover.hovered || baudPopup.opened ? Token.color_ui_fillHover : "transparent"
+
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "chevron.down"
+                                    size: 11; weight: 1.6
+                                    color: Token.color_ui_textDim
+                                    rotation: baudPopup.opened ? 180 : 0
+                                    Behavior on rotation { NumberAnimation { duration: Token.motion_fast } }
+                                }
+                                HoverHandler { id: baudDropHover; cursorShape: Qt.PointingHandCursor }
+                                TapHandler {
+                                    onTapped: baudPopup.opened ? baudPopup.close() : baudPopup.open()
+                                }
+                            }
+
+                            Popup {
+                                id: baudPopup
+                                objectName: "serialBaudPopup"
+                                z: 20
+                                y: baudBox.height + 4
+                                width: baudBox.width
+                                height: Math.min(240, baudList.contentHeight + 10)
+                                padding: 5
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                                background: Rectangle {
+                                    radius: Token.dimension_radius_md
+                                    color: Token.theme === "light" ? "#FFFFFF" : "#1D2028"
+                                    border.width: 1
+                                    border.color: Token.color_ui_lineStrong
+                                }
+                                contentItem: ListView {
+                                    id: baudList
+                                    clip: true
+                                    spacing: 2
+                                    model: Link.baudRates
+                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                                    delegate: Rectangle {
+                                        required property int modelData
+                                        readonly property bool selected: baudInput.text === String(modelData)
+                                        width: baudList.width
+                                        height: 28
+                                        radius: Token.dimension_radius_sm
+                                        color: itemHover.hovered ? Token.color_accent_primary
+                                             : (selected ? Qt.alpha(Token.color_accent_primary, 0.20) : "transparent")
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10; anchors.rightMargin: 10
+                                            Text {
+                                                text: String(modelData)
+                                                font.pixelSize: Token.typography_size_sm
+                                                font.weight: selected ? Font.DemiBold : Font.Normal
+                                                font.features: { "tnum": 1 }
+                                                color: itemHover.hovered ? "#FFFFFF" : Token.color_ui_text
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            Text {
+                                                text: modelData === 57600 ? "SiK Radio"
+                                                    : modelData === 115200 ? "USB FC"
+                                                    : modelData === 921600 ? "Companion"
+                                                    : modelData >= 1500000 ? "High-Rate"
+                                                    : ""
+                                                font.pixelSize: 10
+                                                color: itemHover.hovered ? Qt.rgba(1, 1, 1, 0.85) : Token.color_text_muted
+                                            }
+                                        }
+                                        HoverHandler { id: itemHover; cursorShape: Qt.PointingHandCursor }
+                                        TapHandler {
+                                            onTapped: {
+                                                baudInput.text = String(modelData)
+                                                baudPopup.close()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    FormField { id: baud; visible: false; title: "Baud"; fieldWidth: 80 }
                 }
 
                 Item {
@@ -237,45 +373,49 @@ Popup {
                     TextButton { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; label: "Rescan"; height: 24; width: 68; onClicked: Link.refreshPorts() }
                 }
 
-                Column {
-                    width: parent.width; spacing: 5
-                    Repeater {
-                        model: Link.serialPorts
-                        delegate: Rectangle {
-                            required property var modelData
-                            readonly property bool on: serialPort.text === modelData.device
-                            width: parent.width; height: 34; radius: 8
-                            color: on ? Token.color_ui_accentSoft : (pHover.hovered ? Token.color_ui_fillHover : Token.color_ui_fill)
-                            border.width: 1; border.color: on ? Token.color_accent_primary : Token.color_ui_line
-                            RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
-                                Text {
-                                    Layout.preferredWidth: 112
-                                    text: modelData.device
-                                    font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Bold
-                                    color: on ? Token.color_accent_primary : Token.color_ui_text
-                                }
-                                Text {
-                                    Layout.fillWidth: true; elide: Text.ElideRight
-                                    text: modelData.description ? modelData.description : "USB / Serial Device"
-                                    font.pixelSize: 11; color: Token.color_ui_textDim
-                                }
-                                Rectangle {
-                                    visible: on
-                                    Layout.preferredWidth: 62; Layout.preferredHeight: 18; radius: 9
-                                    color: Token.color_status_ok
-                                    Text { anchors.centerIn: parent; text: "SELECTED"; font.pixelSize: 8; font.weight: Font.Bold; color: "#161618" }
-                                }
+                ListView {
+                    id: serialPortsList
+                    visible: Link.serialPorts.length > 0
+                    width: parent.width
+                    height: Math.min(185, Math.max(36, Link.serialPorts.length * 39 - 5))
+                    clip: true
+                    spacing: 5
+                    model: Link.serialPorts
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool on: serialPort.text === modelData.device
+                        width: serialPortsList.width - 8; height: 34; radius: 8
+                        color: on ? Token.color_ui_accentSoft : (pHover.hovered ? Token.color_ui_fillHover : Token.color_ui_fill)
+                        border.width: 1; border.color: on ? Token.color_accent_primary : Token.color_ui_line
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                            Text {
+                                Layout.preferredWidth: 112
+                                text: modelData.device
+                                font.family: "JetBrains Mono"; font.pixelSize: 11; font.weight: Font.Bold
+                                color: on ? Token.color_accent_primary : Token.color_ui_text
                             }
-                            HoverHandler { id: pHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: serialPort.text = modelData.device }
+                            Text {
+                                Layout.fillWidth: true; elide: Text.ElideRight
+                                text: modelData.description ? modelData.description : "USB / Serial Device"
+                                font.pixelSize: 11; color: Token.color_ui_textDim
+                            }
+                            Rectangle {
+                                visible: on
+                                Layout.preferredWidth: 62; Layout.preferredHeight: 18; radius: 9
+                                color: Token.color_status_ok
+                                Text { anchors.centerIn: parent; text: "SELECTED"; font.pixelSize: 8; font.weight: Font.Bold; color: "#161618" }
+                            }
                         }
+                        HoverHandler { id: pHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: serialPort.text = modelData.device }
                     }
-                    Text {
-                        visible: Link.serialPorts.length === 0
-                        text: "No serial telemetry devices detected. Click Rescan after plugging in USB or radio."
-                        font.pixelSize: 11; color: Token.color_text_muted
-                    }
+                }
+                Text {
+                    visible: Link.serialPorts.length === 0
+                    text: "No serial telemetry devices detected. Click Rescan after plugging in USB or radio."
+                    font.pixelSize: 11; color: Token.color_text_muted
                 }
             }
 

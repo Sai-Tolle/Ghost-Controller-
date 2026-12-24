@@ -230,6 +230,8 @@ def test_ekf_rejection_divergence_alerts_and_rtl() -> None:
 
     # Healthy flight first
     msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (4 << 24), base_mode=128))
+    msg_q.put(_msg("ATTITUDE", roll=0.25, pitch=-0.12, yaw=1.1, yawspeed=0.45))
+    msg_q.put(_msg("VFR_HUD", groundspeed=8.4, climb=1.6, throttle=72, airspeed=8.5))
     msg_q.put(_msg("RADIO_STATUS", rssi=190, noise=40, remrssi=185))
     msg_q.put(_msg("RC_CHANNELS", rssi=255))  # must NOT clobber RADIO_STATUS
     msg_q.put(_msg("DISTANCE_SENSOR", current_distance=1500, min_distance=20, max_distance=2500, signal_quality=90, orientation=25))
@@ -244,6 +246,10 @@ def test_ekf_rejection_divergence_alerts_and_rtl() -> None:
     healthy_tm = [e["data"] for e in list(bus.events) if e.get("type") == "telemetry" and e.get("data")][-1]
     _check(healthy_tm["signal"]["percent"] == 75 and healthy_tm["signal"]["source"] == "RADIO_STATUS",
            f"RADIO_STATUS not overwritten by RC_CHANNELS(rssi=255): {healthy_tm['signal']}")
+    _check((healthy_tm.get("vfr_hud") or {}).get("throttle") == 72,
+           f"VFR_HUD.throttle captured cleanly: {healthy_tm.get('vfr_hud')}")
+    _check(abs((healthy_tm.get("attitude") or {}).get("yawspeed", 0.0) - 0.45) < 1e-4,
+           f"ATTITUDE.yawspeed captured cleanly: {healthy_tm.get('attitude')}")
     _check(healthy_tm["nav"]["ekf_gps_fused"] is True and healthy_tm["nav"]["source"] == "GPS",
            f"healthy GPS fused: {healthy_tm['nav']}")
 
@@ -448,6 +454,23 @@ def test_qml_divergence_and_virtual_stick() -> None:
     _check(raw_marker is not None and raw_marker.property("visible") is True,
            "MapView displays rawGpsMarker when EKF diverges from Raw GPS")
 
+    # Switch back and verify HUD roll/pitch/yaw reactivity (without throttle gauge)
+    root.setProperty("viewMode", "flight")
+    tm.ingest_frame({
+        "connected": True, "armed": True, "mode": "ALTCTL", "state": "ACTIVE",
+        "speed": 9.4, "altitude": 48.0, "climb": 2.4, "heading": 142.0,
+        "roll": -18.0, "pitch": 9.0, "yawspeed": 26.0, "throttle": 78,
+        "ready": True, "health_reason": "OK", "health_message": "System ready",
+    })
+    app.processEvents()
+    _check(root.findChild(QObject, "throttleHudGauge") is None,
+           "ThrottleHudGauge removed cleanly from HUD")
+    _check(root.findChild(QObject, "boresightCanvas") is not None,
+           "Center aircraft boresight & FPV canvas rendered cleanly")
+    yaw_ribbon = root.findChild(QObject, "yawTrendRibbon")
+    _check(yaw_ribbon is not None and yaw_ribbon.property("visible") is True,
+           "Yaw trend ribbon reacts visibly during active yaw rate")
+
     refs["mp"]._osm._pool.shutdown(wait=True, cancel_futures=True)
     rcm.shutdown()
     if hasattr(vid, "stop"):
@@ -456,9 +479,28 @@ def test_qml_divergence_and_virtual_stick() -> None:
     refs.clear()
 
 
+def test_baud_dropdown_and_fast_search() -> None:
+    from PySide6.QtGui import QGuiApplication
+    from app.bridge.link import LinkController, validate
+
+    _app = QGuiApplication.instance() or QGuiApplication([])
+    lc = LinkController(None)
+    _check(len(lc.baudRates) >= 12 and 230400 in lc.baudRates and 3000000 in lc.baudRates,
+           f"Expanded standard baud rates exposed to QML ({len(lc.baudRates)} entries)")
+
+    cfg, err = validate({"mode": "serial", "serial_port": "/dev/ttyACM0", "baud": "250000"})
+    _check(cfg is not None and cfg["baud"] == 250000 and not err,
+           f"Custom typed baud rate (250000) validates cleanly (err={err!r})")
+
+    cfg_bad, err_bad = validate({"mode": "serial", "serial_port": "/dev/ttyACM0", "baud": "abc"})
+    _check(cfg_bad is None and "number" in err_bad.lower(),
+           f"Non-numeric baud rejected cleanly: {err_bad!r}")
+
+
 if __name__ == "__main__":
     test_tlog_recorder_and_recovery_snapshot()
     test_manual_control_safety_and_joystick()
     test_ekf_rejection_divergence_alerts_and_rtl()
     test_qml_divergence_and_virtual_stick()
+    test_baud_dropdown_and_fast_search()
     print("\nALL 22_12_26 GCS FIX TESTS PASSED")

@@ -16,8 +16,9 @@ HEARTBEAT_TIMEOUT = 5.0
 # only SITL on loopback.
 DEFAULT_FALLBACK = "udpin:0.0.0.0:14550"
 # AUTO tries the configured baud first, then these: SiK/RFD telemetry radios
-# ship at 57600, flight controllers over USB/UART are usually 115200.
-AUTO_BAUDS = (57600, 115200)
+# ship at 57600, USB/UART flight controllers use 115200, high-rate companion links 921600.
+AUTO_BAUDS = (57600, 115200, 921600)
+AUTO_SERIAL_PROBE_TIMEOUT = 3.5
 PI_UART = "/dev/serial0"
 
 
@@ -126,6 +127,8 @@ class MAVLinkConnection:
         self._wake = threading.Event()
         self.attempts = 0
         self.active_target: str | None = None   # what the transport is opened on
+        self._last_probe_timeout: float = 10.0
+        self._fast_cycle: bool = False
         # Called SYNCHRONOUSLY when a link session starts or ends (before the
         # link reads as alive / right after it drops), for per-vehicle caches
         # such as parameters. Event-bus delivery is async and raced requests
@@ -183,16 +186,19 @@ class MAVLinkConnection:
             if conn.startswith(("udp", "tcp", "mcast")):
                 self.conn_type = "network"
                 self.active_target = conn
+                self._last_probe_timeout = 10.0
+                self._fast_cycle = False
                 return mavutil.mavlink_connection(conn, dialect="all")
             else:
                 self.conn_type = "hardware"
                 self.active_target = f"{conn} @ {self.baud}"
+                self._last_probe_timeout = 8.0
+                self._fast_cycle = False
                 return mavutil.mavlink_connection(conn, baud=self.baud, dialect="all")
 
         # AUTO: rotate through every (serial port × baud) candidate, then the
-        # UDP fallback, one per attempt. It used to try only the first USB
-        # port at a single baud (115200 by default), so a 57600 telemetry
-        # radio or the Pi's GPIO UART could never connect in AUTO.
+        # UDP fallback, one per attempt. Configured baud goes first so operators
+        # with a custom rate don't wait through full baud discovery.
         ports = detect_hardware_ports()
         require = os.getenv("MAVLINK_REQUIRE_CONNECTION", "0") == "1"
         if require and not ports:
@@ -201,16 +207,21 @@ class MAVLinkConnection:
         candidates = [(port, baud) for port in ports for baud in bauds]
         if not require:
             candidates.append((os.getenv("MAVLINK_FALLBACK", DEFAULT_FALLBACK), None))
-        port, baud = candidates[max(0, self.attempts - 1) % len(candidates)]
+        idx = max(0, self.attempts - 1) % len(candidates)
+        port, baud = candidates[idx]
+        multi = len(candidates) > 1
+        self._fast_cycle = multi and (idx + 1 < len(candidates))
 
         if baud is None:
             print(f"[MAV] Auto: listening on {port}")
             self.conn_type = "network"
             self.active_target = port
+            self._last_probe_timeout = 5.0 if multi else 10.0
             return mavutil.mavlink_connection(port, dialect="all")
         print(f"[MAV] Auto: trying {port} at {baud} baud")
         self.conn_type = "hardware"
         self.active_target = f"{port} @ {baud}"
+        self._last_probe_timeout = AUTO_SERIAL_PROBE_TIMEOUT if multi else 8.0
         return mavutil.mavlink_connection(port, baud=baud, dialect="all")
 
     def _wait_vehicle_heartbeat(self, candidate, generation: int, timeout: float = 10.0):
@@ -278,11 +289,12 @@ class MAVLinkConnection:
                     self._publish_connection("connecting", target=self.active_target)
 
                     print("[MAV] Waiting for vehicle heartbeat...")
-                    heartbeat = self._wait_vehicle_heartbeat(candidate, generation)
+                    probe_timeout = getattr(self, "_last_probe_timeout", 10.0)
+                    heartbeat = self._wait_vehicle_heartbeat(candidate, generation, timeout=probe_timeout)
                     if heartbeat is None:
                         if self._aborted(generation):
                             raise InterruptedError("link reconfigured")
-                        raise TimeoutError("No vehicle heartbeat within 10 seconds")
+                        raise TimeoutError(f"No vehicle heartbeat within {probe_timeout:.1f} seconds")
                     candidate.target_system = heartbeat.get_srcSystem()
                     candidate.target_component = heartbeat.get_srcComponent()
 
@@ -319,7 +331,7 @@ class MAVLinkConnection:
                     self.last_error = explain_link_error(exc, self.active_target)
                     print(f"[MAV] Connection attempt failed: {exc}")
                     self._publish_connection("disconnected", error=self.last_error)
-                    self._wake.wait(2.0)      # back-off, cut short by reconfigure
+                    self._wake.wait(0.15 if self._fast_cycle else 2.0)      # quick scan across candidates
 
     def _close_candidate(self, candidate=None):
         with self._io_lock:

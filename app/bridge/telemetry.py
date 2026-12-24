@@ -22,6 +22,8 @@ _FRAME_DEFAULTS: dict = {
     "altitude": 0.0,
     "climb": 0.0,
     "heading": 0.0,
+    "yawspeed": 0.0,
+    "throttle": -1,
     "roll": 0.0,
     "pitch": 0.0,
     "lat": None,
