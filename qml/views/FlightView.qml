@@ -301,6 +301,7 @@ Item {
                 enabled: false
                 plannerMode: false
                 showCompass: false
+                compactMode: true
             }
         }
         Rectangle {

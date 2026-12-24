@@ -16,6 +16,7 @@ GlassPanel {
     // ---- API ---------------------------------------------------------------
     property bool plannerMode: false          // render mission plan + fence
     property bool showCompass: true           // disabled inside FlightView's compact mini-map
+    property bool compactMode: false          // compact prompt layout inside FlightView's mini-map
     property bool addWaypointArmed: false     // next map click adds a waypoint
     property bool addFenceArmed: false        // next map click adds a fence point
     property bool deleteArmed: false          // next marker click deletes it
@@ -874,7 +875,7 @@ GlassPanel {
     // ---- non-blocking offline badge when no GPS fix --------------------------------------
     Rectangle {
         objectName: "noGpsOfflineBadge"
-        visible: mapPanel.hasMapDisplay && !mapPanel.hasVehicle
+        visible: mapPanel.hasMapDisplay && !mapPanel.hasVehicle && !mapPanel.compactMode
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
@@ -906,29 +907,35 @@ GlassPanel {
         objectName: "noGpsPrompt"
         visible: !mapPanel.hasMapDisplay
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 420)
-        height: noGpsCol.implicitHeight + 40
+        anchors.verticalCenterOffset: mapPanel.compactMode ? -2 : 0
+        width: mapPanel.compactMode ? (parent.width - 28) : Math.min(parent.width - 48, 420)
+        height: noGpsCol.implicitHeight + (mapPanel.compactMode ? 16 : 40)
         radius: Token.dimension_radius_lg
-        color: Token.color_ui_glassStrong
-        border.width: 1
+        color: mapPanel.compactMode ? "transparent" : Token.color_ui_glassStrong
+        border.width: mapPanel.compactMode ? 0 : 1
         border.color: Token.color_ui_line
         z: 10
-        SoftShadow {}
+        SoftShadow { visible: !mapPanel.compactMode }
 
         Column {
             id: noGpsCol
             anchors.fill: parent
-            anchors.margins: 20
-            spacing: 12
+            anchors.margins: mapPanel.compactMode ? 8 : 20
+            spacing: mapPanel.compactMode ? 6 : 12
 
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 8
-                Icon { anchors.verticalCenter: parent.verticalCenter; name: "location"; size: 22; color: Token.color_status_warn }
+                spacing: mapPanel.compactMode ? 6 : 8
+                Icon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "location"
+                    size: mapPanel.compactMode ? 15 : 22
+                    color: Token.color_status_warn
+                }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "No GPS Fix"
-                    font.pixelSize: Token.typography_size_lg
+                    text: mapPanel.compactMode ? "No Map" : "No GPS Fix"
+                    font.pixelSize: mapPanel.compactMode ? Token.typography_size_sm : Token.typography_size_lg
                     font.weight: Token.typography_weight_bold
                     color: Token.color_ui_text
                 }
@@ -938,13 +945,16 @@ GlassPanel {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: "GPS location is unavailable. Please upload an offline map archive (.pmtiles / .mbtiles) or a georeferenced satellite image to view the map."
-                font.pixelSize: Token.typography_size_sm
+                text: mapPanel.compactMode
+                      ? "Offline map upload required"
+                      : "GPS location is unavailable. Please upload an offline map archive (.pmtiles / .mbtiles) or a georeferenced satellite image to view the map."
+                font.pixelSize: mapPanel.compactMode ? 11 : Token.typography_size_sm
                 color: Token.color_text_muted
                 lineHeight: 1.3
             }
 
             Row {
+                visible: !mapPanel.compactMode
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 10
                 TextButton {

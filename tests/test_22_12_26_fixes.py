@@ -488,8 +488,6 @@ def test_qml_divergence_and_virtual_stick() -> None:
     mini_compass = mini_card.findChild(QObject, "mapCompass") if mini_card is not None else None
     _check(mini_compass is not None and mini_compass.property("visible") is False,
            "Mini-map hides compass inside compact preview")
-    flight_view.setProperty("miniMapOpen", False)
-    app.processEvents()
     _check(root.findChild(QObject, "throttleHudGauge") is None,
            "ThrottleHudGauge removed cleanly from HUD")
     _check(root.findChild(QObject, "boresightCanvas") is not None,
@@ -497,6 +495,24 @@ def test_qml_divergence_and_virtual_stick() -> None:
     yaw_ribbon = root.findChild(QObject, "yawTrendRibbon")
     _check(yaw_ribbon is not None and yaw_ribbon.property("visible") is True,
            "Yaw trend ribbon reacts visibly during active yaw rate")
+    # Without GPS or offline map, mini-map shows compact prompt without overflowing upload buttons,
+    # while full map view preserves the usual upload buttons.
+    tm.ingest_frame({
+        "connected": True, "armed": False, "mode": "HOLD", "state": "STANDBY",
+        "lat": None, "lon": None, "gps_fix": 0, "sats": 0,
+        "ready": False, "health_reason": "GPS", "health_message": "No GPS lock",
+    })
+    app.processEvents()
+    mini_upload_btn = mini_card.findChild(QObject, "noGpsUploadOverlayBtn") if mini_card is not None else None
+    _check(mini_upload_btn is not None and mini_upload_btn.property("visible") is False,
+           "Mini-map hides overflowing upload buttons when GPS & map unavailable")
+    flight_view.setProperty("miniMapOpen", False)
+    app.processEvents()
+    root.setProperty("viewMode", "map")
+    app.processEvents()
+    full_btns = [b for b in root.findChildren(QObject, "noGpsUploadOverlayBtn") if b is not mini_upload_btn]
+    _check(len(full_btns) > 0 and full_btns[-1].property("visible") is True,
+           "Full MapView keeps upload buttons visible when GPS & map unavailable")
 
     refs["mp"]._osm._pool.shutdown(wait=True, cancel_futures=True)
     rcm.shutdown()
