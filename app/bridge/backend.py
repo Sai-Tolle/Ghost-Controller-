@@ -141,6 +141,7 @@ class BackendRuntimeSource:
         data = self._latest.get("data") or {}
         att = data.get("attitude") or {}
         pos = data.get("position") or {}
+        raw_pos = data.get("raw_position") or {}
         bat = data.get("battery") or {}
         gps = data.get("gps_raw") or {}
         sig = data.get("signal") or {}
@@ -179,6 +180,11 @@ class BackendRuntimeSource:
             "pitch": math.degrees(att.get("pitch", 0.0)) if att else 0.0,
             "lat": pos.get("lat"),
             "lon": pos.get("lon"),
+            "raw_lat": raw_pos.get("lat"),
+            "raw_lon": raw_pos.get("lon"),
+            "ekf_gps_fused": nav.get("ekf_gps_fused"),
+            "ekf_gps_diff_m": nav.get("ekf_gps_diff_m"),
+            "ekf_pos_horiz_acc": nav.get("ekf_pos_horiz_acc"),
             "battery_pct": battery_pct,
             "battery_v": float(bat.get("voltage", 0.0) or 0.0),
             "gps_fix": int(gps.get("fix_type", 0) or 0),

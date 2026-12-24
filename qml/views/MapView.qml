@@ -32,6 +32,11 @@ GlassPanel {
     property var track: Telemetry.positionTrack
     property bool hasVehicle: typeof Telemetry.telemetry.lat === "number"
                               && typeof Telemetry.telemetry.lon === "number"
+    readonly property bool hasRawGpsOffset: hasVehicle
+                              && typeof Telemetry.telemetry.raw_lat === "number"
+                              && typeof Telemetry.telemetry.raw_lon === "number"
+                              && ((Telemetry.telemetry.ekf_gps_diff_m || 0) >= 5.0
+                                  || Telemetry.telemetry.ekf_gps_fused === false)
     readonly property bool hasMapDisplay: hasVehicle
                                           || MapBridge.overlayActive
                                           || MapBridge.offlineActive
@@ -397,11 +402,22 @@ GlassPanel {
                 ctx.beginPath(); ctx.moveTo(vp.x, vp.y); ctx.lineTo(gp.x, gp.y); ctx.stroke()
                 ctx.setLineDash([])
             }
+
+            // EKF vs Raw GPS divergence tether when GPS is rejected or offset >= 5 m
+            if (mapPanel.hasRawGpsOffset) {
+                var ep = toScreen(Telemetry.telemetry.lat, Telemetry.telemetry.lon)
+                var rp = toScreen(Telemetry.telemetry.raw_lat, Telemetry.telemetry.raw_lon)
+                ctx.strokeStyle = "#FF9F0A"
+                ctx.lineWidth = 2
+                ctx.setLineDash([4, 4])
+                ctx.beginPath(); ctx.moveTo(ep.x, ep.y); ctx.lineTo(rp.x, rp.y); ctx.stroke()
+                ctx.setLineDash([])
+            }
         }
         Connections {
             target: Telemetry
             function onPositionTrackChanged() { linesCanvas.repaintAll() }
-            function onTelemetryChanged() { if (mapPanel.gotoTarget) linesCanvas.repaintAll() }
+            function onTelemetryChanged() { if (mapPanel.gotoTarget || mapPanel.hasRawGpsOffset) linesCanvas.repaintAll() }
         }
         Connections {
             target: Mission
@@ -561,6 +577,42 @@ GlassPanel {
                     if (mapPanel.deleteArmed) Mission.deleteFencePoint(fenceMarker.index)
                     else mapPanel.fencePointClicked(fenceMarker.index)
                 }
+            }
+        }
+    }
+
+    // ---- raw GPS marker (shown when EKF2 diverges or rejects GPS) ----------
+    Item {
+        id: rawGpsMarker
+        objectName: "rawGpsMarker"
+        z: 3
+        visible: mapPanel.hasRawGpsOffset
+        x: visible ? mapPanel.toScreen(Telemetry.telemetry.raw_lat, Telemetry.telemetry.raw_lon).x : 0
+        y: visible ? mapPanel.toScreen(Telemetry.telemetry.raw_lat, Telemetry.telemetry.raw_lon).y : 0
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 20; height: 20; radius: 10
+            color: Qt.rgba(1.0, 159 / 255, 10 / 255, 0.20)
+            border.width: 2; border.color: "#FF9F0A"
+        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 6; height: 6; radius: 3
+            color: "#FF9F0A"
+        }
+        Rectangle {
+            x: 13; y: -11
+            width: rawLbl.implicitWidth + 10; height: 18; radius: 4
+            color: Qt.rgba(0, 0, 0, 0.78)
+            border.width: 1; border.color: "#FF9F0A"
+            Text {
+                id: rawLbl
+                anchors.centerIn: parent
+                readonly property var diff: Telemetry.telemetry.ekf_gps_diff_m
+                text: typeof diff === "number" ? ("Raw GPS · " + diff.toFixed(0) + "m") : "Raw GPS"
+                font.pixelSize: 10; font.weight: Font.DemiBold
+                color: "#FFD60A"
             }
         }
     }

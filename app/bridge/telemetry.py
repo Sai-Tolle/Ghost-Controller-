@@ -8,6 +8,7 @@ calls `attach_source(RealBackendSource(...))` instead — see backend.py.
 """
 from __future__ import annotations
 
+import threading
 import time
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
@@ -25,6 +26,11 @@ _FRAME_DEFAULTS: dict = {
     "pitch": 0.0,
     "lat": None,
     "lon": None,
+    "raw_lat": None,
+    "raw_lon": None,
+    "ekf_gps_fused": None,
+    "ekf_gps_diff_m": None,
+    "ekf_pos_horiz_acc": None,
     "battery_pct": -1.0,      # -1 = unknown (no reading yet); never show 0 %
     "battery_v": 0.0,
     "gps_fix": 0,
@@ -102,6 +108,16 @@ def derive_alerts(frame: dict) -> list[dict]:
     if frame.get("armed") and nav_src in ("FLOW", "FLOW+RNG") and 0 <= flow_q < 30:
         alerts.append({"id": "flow-weak", "level": "warn",
                        "text": f"Weak optical flow (Q {flow_q})"})
+    if frame.get("ekf_gps_fused") is False and (frame.get("gps_fix") or 0) >= 3:
+        alerts.append({"id": "ekf-gps-rej", "level": "danger",
+                       "text": "EKF2 rejected GPS — dead-reckoning active"})
+    diff_m = frame.get("ekf_gps_diff_m")
+    if diff_m is not None and float(diff_m) >= 15.0:
+        alerts.append({"id": "ekf-gps-div", "level": "danger",
+                       "text": f"EKF vs Raw GPS offset {float(diff_m):.0f} m"})
+    if frame.get("armed") and frame.get("rangefinder_m") is not None and not frame.get("rangefinder_ok", True):
+        alerts.append({"id": "lidar-oob", "level": "warn",
+                       "text": "LiDAR out of range — no AGL fallback"})
     # rssi == 0 means the radio does not report a signal quality (e.g. USB
     # telemetry) — alerting "Weak signal 0%" on every such link was noise.
     if 0 < frame["rssi"] < 40:
@@ -114,13 +130,22 @@ class TelemetryController(QObject):
     telemetryChanged = Signal()
     sourceChanged = Signal()
     alertsChanged = Signal()
+    historyChanged = Signal()
     positionTrackChanged = Signal()
     localTrackChanged = Signal()
 
+    MAX_HISTORY = 200
+
     def __init__(self, parent=None, data_lake=None) -> None:
         super().__init__(parent)
+        self._owner_thread = threading.current_thread()
         self._frame = dict(_FRAME_DEFAULTS)
         self._alerts: list[dict] = []
+        self._history: list[dict] = []
+        self._active_alert_keys: set[str] = set()
+        self._history_seq = 0
+        self._pending_lock = threading.Lock()
+        self._pending_events: list[tuple] = []
         self._track: list[list[float]] = []
         self._local_track: list[list[float]] = []
         self._source_name = "disconnected"
@@ -135,6 +160,9 @@ class TelemetryController(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(100)  # 10 Hz — matches backend telemetry cadence
         self._timer.timeout.connect(self._tick)
+        self._event_timer = QTimer(self)
+        self._event_timer.setInterval(50)
+        self._event_timer.timeout.connect(self._drain_pending)
 
     def set_battery(self, battery) -> None:
         """Attach the battery profile; re-derive the frame whenever it changes."""
@@ -161,6 +189,29 @@ class TelemetryController(QObject):
     def alerts(self) -> list:
         return self._alerts
 
+    @Property(int, notify=alertsChanged)
+    def activeAlertCount(self) -> int:
+        return len(self._alerts)
+
+    @Property(int, notify=alertsChanged)
+    def dangerCount(self) -> int:
+        return sum(1 for a in self._alerts if a.get("level") == "danger")
+
+    @Property(int, notify=alertsChanged)
+    def warnCount(self) -> int:
+        return sum(1 for a in self._alerts if a.get("level") != "danger")
+
+    @Property("QVariantList", notify=historyChanged)
+    def messageHistory(self) -> list:
+        return self._history
+
+    @Slot()
+    def clearHistory(self) -> None:
+        kept = [item for item in self._history if item.get("active")]
+        if len(kept) != len(self._history):
+            self._history = kept
+            self.historyChanged.emit()
+
     @Property("QVariantList", notify=positionTrackChanged)
     def positionTrack(self) -> list:
         """Flown track as [[lat, lon], ...], capped for the map canvas."""
@@ -170,6 +221,18 @@ class TelemetryController(QObject):
     def localTrack(self) -> list:
         """Local NED track as [[north_m, east_m, alt_m], ...], capped at 600 points."""
         return self._local_track
+
+    @Property(str, notify=telemetryChanged)
+    def tlogPath(self) -> str:
+        rt = getattr(self._external, "_runtime", None) if self._external is not None else None
+        rec = getattr(rt, "tlog_recorder", None) if rt is not None else None
+        return (rec.current_log_path or "") if rec is not None else ""
+
+    @Property("QVariantMap", notify=telemetryChanged)
+    def lastKnownLocation(self) -> dict:
+        rt = getattr(self._external, "_runtime", None) if self._external is not None else None
+        rec = getattr(rt, "tlog_recorder", None) if rt is not None else None
+        return rec.last_known_location() if rec is not None else {}
 
     @Slot()
     def clearLocalTrack(self) -> None:
@@ -224,16 +287,77 @@ class TelemetryController(QObject):
         early; otherwise it self-expires after `ttl_s`."""
         return self._push_backend_alert(level, message)
 
+    @Slot(str, "QVariantMap")
+    def recordCommand(self, command: str, result: dict | None = None) -> None:
+        """Record a vehicle command and its ACK/guard outcome into messageHistory."""
+        if threading.current_thread() is not self._owner_thread:
+            with self._pending_lock:
+                self._pending_events.append(("cmd", str(command), dict(result or {})))
+            return
+        self._apply_command(command, result)
+
+    def _apply_command(self, command: str, result: dict | None) -> None:
+        cmd = str(command or "").strip()
+        if not cmd:
+            return
+        r = dict(result or {})
+        err = r.get("error")
+        status = r.get("status")
+        detail = str(err if err else (status if status else "done"))
+        self._history_seq += 1
+        entry = {
+            "id": self._history_seq,
+            "kind": "command",
+            "level": "danger" if err else "ok",
+            "text": f"{cmd} — {detail}",
+            "time": time.strftime("%H:%M:%S"),
+            "active": False,
+            "resolved": False,
+            "resolvedTime": "",
+            "alertKey": "",
+        }
+        self._history = [entry] + self._history[: self.MAX_HISTORY - 1]
+        self.historyChanged.emit()
+
     def _push_backend_alert(self, level: str, message: str, ttl_s: float = 10.0) -> int:
         alert_id = int(time.monotonic() * 1000) & 0x7FFFFFFF
+        if threading.current_thread() is not self._owner_thread:
+            with self._pending_lock:
+                self._pending_events.append(("alert", alert_id, level, str(message), float(ttl_s)))
+            return alert_id
+        self._apply_backend_alert(alert_id, level, message, ttl_s)
+        return alert_id
+
+    def _apply_backend_alert(self, alert_id: int, level: str, message: str, ttl_s: float = 10.0) -> None:
+        # Avoid stacking identical active backend alerts
+        text = str(message)
+        lvl = "danger" if str(level).lower() in ("danger", "critical", "error") else "warn"
+        for existing in self._backend_alerts:
+            if existing["text"] == text:
+                existing["expires_at"] = time.monotonic() + ttl_s
+                existing["level"] = lvl
+                self._sync_backend_alerts()
+                return
         self._backend_alerts.append({
             "id": alert_id,
-            "level": "danger" if str(level).lower() in ("danger", "critical", "error") else "warn",
-            "text": str(message),
+            "level": lvl,
+            "text": text,
             "expires_at": time.monotonic() + ttl_s,
         })
         self._sync_backend_alerts()
-        return alert_id
+
+    def _drain_pending(self) -> None:
+        with self._pending_lock:
+            if not self._pending_events:
+                return
+            items, self._pending_events = self._pending_events, []
+        for item in items:
+            if item[0] == "alert":
+                _, aid, lvl, msg, ttl_s = item
+                self._apply_backend_alert(aid, lvl, msg, ttl_s)
+            elif item[0] == "cmd":
+                _, cmd, res = item
+                self._apply_command(cmd, res)
 
     def retireBackendAlert(self, alert_id: int) -> None:
         self._backend_alerts = [a for a in self._backend_alerts if a["id"] != alert_id]
@@ -241,9 +365,7 @@ class TelemetryController(QObject):
 
     @Slot("QVariant")
     def retireAlert(self, alert_id) -> None:
-        """HUD banner click-to-dismiss. Numeric ids are one-shot backend
-        alerts (removed); string ids are re-derived conditions (muted for a
-        TTL so the 10 Hz re-derivation does not instantly re-show them)."""
+        """Dismiss an active alert from the current-errors view (history keeps it)."""
         if isinstance(alert_id, bool):
             return
         if isinstance(alert_id, int):
@@ -257,18 +379,98 @@ class TelemetryController(QObject):
             self._muted[key] = time.monotonic() + self._MUTE_TTL
             self._sync_backend_alerts()
 
+    def _clear_resolved_backend_alerts(self) -> None:
+        f = self._frame
+        if not f.get("connected"):
+            self._backend_alerts = []
+            return
+        ekf_fused = f.get("ekf_gps_fused")
+        diff_m = f.get("ekf_gps_diff_m")
+        rf_ok = bool(f.get("rangefinder_ok", False))
+        armed = bool(f.get("armed", False))
+        kept = []
+        for a in self._backend_alerts:
+            t = a.get("text", "")
+            if ekf_fused is True and t.startswith("EKF2 rejected GPS"):
+                continue
+            if diff_m is not None and float(diff_m) < 8.0 and t.startswith("EKF vs Raw GPS diverged"):
+                continue
+            if (not armed or rf_ok) and t.startswith("LiDAR out of range"):
+                continue
+            kept.append(a)
+        self._backend_alerts = kept
+
     def _sync_backend_alerts(self) -> None:
         now = time.monotonic()
         self._backend_alerts = [a for a in self._backend_alerts if a["expires_at"] > now]
+        self._clear_resolved_backend_alerts()
+
+        derived = derive_alerts(self._frame)
+        derived_ids = {a["id"] for a in derived}
         if self._muted:
-            self._muted = {k: until for k, until in self._muted.items() if until > now}
-        alerts = [a for a in derive_alerts(self._frame) if a["id"] not in self._muted] + [
-            {"id": a["id"], "level": a["level"], "text": a["text"]} for a in self._backend_alerts
-        ]
+            # Un-mute automatically once the underlying condition resolves
+            self._muted = {
+                k: until for k, until in self._muted.items()
+                if until > now and k in derived_ids
+            }
+
+        visible_derived = [a for a in derived if a["id"] not in self._muted]
+        seen_texts = {a["text"] for a in visible_derived}
+        visible_backend = []
+        for a in self._backend_alerts:
+            if a["text"] in seen_texts:
+                continue
+            seen_texts.add(a["text"])
+            visible_backend.append({"id": a["id"], "level": a["level"], "text": a["text"]})
+
+        alerts = visible_derived + visible_backend
         alerts_changed = alerts != self._alerts
         self._alerts = alerts
+
+        # Track active vs resolved transitions in chronological history
+        new_keys = {str(a["id"]) for a in alerts}
+        hist_changed = False
+        if new_keys != self._active_alert_keys:
+            added = new_keys - self._active_alert_keys
+            removed = self._active_alert_keys - new_keys
+            now_str = time.strftime("%H:%M:%S")
+            if removed:
+                updated_hist = []
+                for item in self._history:
+                    if item.get("active") and item.get("alertKey") in removed:
+                        item = dict(item)
+                        item["active"] = False
+                        item["resolved"] = True
+                        item["resolvedTime"] = now_str
+                        hist_changed = True
+                    updated_hist.append(item)
+                self._history = updated_hist
+            if added:
+                for a in alerts:
+                    ak = str(a["id"])
+                    if ak not in added:
+                        continue
+                    self._history_seq += 1
+                    lvl = a.get("level", "warn")
+                    entry = {
+                        "id": self._history_seq,
+                        "kind": "error" if lvl == "danger" else "warning",
+                        "level": lvl,
+                        "text": a["text"],
+                        "time": now_str,
+                        "active": True,
+                        "resolved": False,
+                        "resolvedTime": "",
+                        "alertKey": ak,
+                    }
+                    self._history = [entry] + self._history[: self.MAX_HISTORY - 1]
+                    hist_changed = True
+            self._active_alert_keys = new_keys
+
         if alerts_changed:
             self.alertsChanged.emit()
+        if hist_changed:
+            self.historyChanged.emit()
 
     # ---- lifecycle -------------------------------------------------------
 
@@ -277,6 +479,7 @@ class TelemetryController(QObject):
         # Source selection/attachment happens in application.py (build_source);
         # this only starts the 10 Hz UI timer.
         self._timer.start()
+        self._event_timer.start()
 
     def attach_source(self, source) -> None:
         """Milestone-2 seam: object exposing .name and .poll() -> dict|None."""
@@ -286,6 +489,7 @@ class TelemetryController(QObject):
 
     def ingest_frame(self, frame: dict) -> None:
         self._frame = _normalize(frame)
+        self._sync_backend_alerts()
         self._append_track(self._frame)
         self._append_local_track(self._frame)
         self.telemetryChanged.emit()
@@ -293,6 +497,7 @@ class TelemetryController(QObject):
     # ---- internal --------------------------------------------------------
 
     def _tick(self) -> None:
+        self._drain_pending()
         # One frame source only (attached in application.py). No implicit
         # fallback: with nothing attached the controller keeps the last
         # normalized frame — which is the DISCONNECTED defaults.

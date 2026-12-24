@@ -126,14 +126,13 @@ ApplicationWindow {
         z: 200
     }
 
-    // ---- notices: alerts + command feedback ---------------------------------------------
+    // ---- notices: brief command feedback (errors live in TopBar Messages dropdown) ----
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         anchors.topMargin: root.viewMode === "planner" ? 58 : 60
         spacing: 8
         z: 100
-        AlertBanner { anchors.horizontalCenter: parent.horizontalCenter }
         ActionToast { anchors.horizontalCenter: parent.horizontalCenter }
     }
 }

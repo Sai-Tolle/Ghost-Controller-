@@ -170,11 +170,20 @@ class BackendRuntime:
         # every new / ended link session.
         self.mav_conn.session_listeners.append(lambda _status: self.params.reset())
         from mavlink.camera import CameraManager
+        from mavlink.manual_control import ManualControlSender
+        from mavlink.tlog_recorder import TelemetryRecorder
 
         # MAVLink camera protocol (capture / zoom / thermal readings). Idle and
         # invisible unless a camera on the vehicle answers.
         self.camera = CameraManager(self.mav_conn)
         self.mav_conn.session_listeners.append(self.camera.reset)
+        self.tlog_recorder = (
+            None if os.environ.get("GH_DISABLE_TLOG", "") in ("1", "true", "yes")
+            else TelemetryRecorder()
+        )
+        if self.tlog_recorder is not None:
+            self.mav_conn.session_listeners.append(self.tlog_recorder.on_session)
+        self.manual_control = ManualControlSender(self.mav_conn, tlog_recorder=self.tlog_recorder)
         self._telemetry_worker_fn = telemetry_worker
         self._command_worker_fn = command_worker
 
@@ -219,6 +228,8 @@ class BackendRuntime:
                     msg = self.mav_conn.recv_msg()
                     if msg:
                         if self.mav_conn.is_vehicle_message(msg):
+                            if self.tlog_recorder is not None:
+                                self.tlog_recorder.record_message(msg)
                             if msg.get_type() == "PARAM_VALUE":
                                 # Parameter traffic goes straight to the
                                 # parameter manager (can be 1000+ msgs in a
@@ -287,6 +298,7 @@ class BackendRuntime:
             t = threading.Thread(target=target, daemon=True, name=target.__name__)
             t.start()
             self._threads.append(t)
+        self.manual_control.start()
 
     def stop(self) -> None:
         """Signal shutdown and stop the asyncio loop.
@@ -296,6 +308,9 @@ class BackendRuntime:
         restart of the stack means rebuilding a BackendRuntime.
         """
         self._stop.set()
+        self.manual_control.stop()
+        if self.tlog_recorder is not None:
+            self.tlog_recorder.close()
         try:
             # Also stops a connect loop that is still waiting for a heartbeat
             # (it used to keep retrying — and could reopen the port — after stop).

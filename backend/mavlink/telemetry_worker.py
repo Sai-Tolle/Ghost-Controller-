@@ -1,3 +1,4 @@
+import math
 import threading
 import time
 from queue import Empty
@@ -24,6 +25,30 @@ GPS_OK_TIMEOUT_S = 2.0      # drop gps_ok if no fix_type >= 3 arrives for this l
 GPS_LOSS_FALLBACK_S = 1.5   # seconds of gps_ok=False while armed in GPS mode before auto-Hold
 KILL_MIN_ALT_M = 1.0        # armed->disarmed above this AGL is a mid-air cut
 KILL_GROUND_CLEAR_S = 5.0   # disarmed + on the ground this long => kill state clears
+EKF_GPS_DIVERGENCE_WARN_M = 15.0
+EKF_GPS_DIVERGENCE_CLEAR_M = 8.0
+STATUSTEXT_ALERT_DEDUP_S = 15.0
+_STATUSTEXT_NAV_WARN_KEYS = (
+    "JAMMING",
+    "MAGNETIC",
+    "YAW ESTIMATE",
+    "HORIZONTAL POS",
+    "SPEED ACCURACY",
+    "SWITCHING TO RETURN",
+    "DISTANCE SENSOR",
+    "ATTITUDE FAILURE",
+    "PREFLIGHT FAIL",
+    "NO VALID DATA",
+)
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
 
 
 def _valid_lat_lon(lat_e7, lon_e7) -> bool:
@@ -98,7 +123,8 @@ def telemetry_worker(
     publish_interval = 0.1  # 10Hz
 
     state: dict[str, dict[str, Any] | None] = {
-        "attitude": None, "position": None, "battery": None, "heartbeat": None,
+        "attitude": None, "position": None, "raw_position": None,
+        "battery": None, "heartbeat": None,
         "gps_raw": None, "signal": None, "velocity": None,
         "optical_flow": None, "rangefinder": None, "local_position": None,
         "estimator": None, "nav": None,
@@ -111,9 +137,12 @@ def telemetry_worker(
     estimator_ts = 0.0
     global_pos_ts = 0.0
     global_pos_valid_ts = 0.0
+    ekf_global_pos: tuple[float, float] | None = None
     raw_gps_pos: tuple[float, float, float | None, float | None] | None = None
     raw_gps_pos_ts = 0.0
     has_downward_rangefinder = False
+    last_radio_status_ts = 0.0
+    statustext_alert_times: dict[str, float] = {}
 
     health_state = {"ready": False, "reason": "INIT", "message": "Initializing..."}
 
@@ -134,6 +163,10 @@ def telemetry_worker(
     was_armed = False
     gps_lost_since = 0.0
     gps_fallback_latched = False
+    ekf_gps_rejected_latched = False
+    ekf_gps_diverged_latched = False
+    rf_was_valid = False
+    rf_oob_latched = False
 
     def trigger_nongps_hold(lost_mode: str) -> None:
         if not hasattr(command_handler, "hold"):
@@ -218,6 +251,14 @@ def telemetry_worker(
                 shared_state.update(connected=False, gps={}, nav={})
                 for key in state:
                     state[key] = None       # never show stale data after a drop
+                ekf_global_pos = None
+                global_pos_valid_ts = 0.0
+                raw_gps_pos = None
+                raw_gps_pos_ts = 0.0
+                ekf_gps_rejected_latched = False
+                ekf_gps_diverged_latched = False
+                rf_was_valid = False
+                rf_oob_latched = False
                 health_state.update(ready=False, reason="LINK", message="Vehicle not connected")
                 event_bus.publish_sync({
                     "type": "health",
@@ -269,6 +310,7 @@ def telemetry_worker(
                 lat_v = msg.lat / 1e7
                 lon_v = msg.lon / 1e7
                 alt_msl_v = msg.alt / 1000.0
+                ekf_global_pos = (lat_v, lon_v)
             else:
                 if lpos_cur and (mono - local_pos_ts <= SENSOR_STALE_S):
                     alt_rel = float(lpos_cur["alt"])
@@ -372,6 +414,16 @@ def telemetry_worker(
                     "level": "critical" if severity <= 2 else "warning",
                     "message": text[:80],
                 })
+            elif severity <= 4 and any(k in upper for k in _STATUSTEXT_NAV_WARN_KEYS):
+                last_seen = statustext_alert_times.get(upper, 0.0)
+                if mono - last_seen >= STATUSTEXT_ALERT_DEDUP_S:
+                    statustext_alert_times[upper] = mono
+                    print(f"STATUSTEXT [{severity}]: {text}")
+                    event_bus.publish_sync({
+                        "type": "alert", "timestamp": time.time(),
+                        "level": "critical" if ("JAMMING" in upper or "YAW ESTIMATE" in upper) else "warning",
+                        "message": text[:80],
+                    })
 
         elif msg_type == "GPS_RAW_INT":
             fix_type = msg.fix_type
@@ -397,6 +449,14 @@ def telemetry_worker(
                 raw_cog = (msg.cog / 100.0) if msg.cog != UINT16_MAX else None
                 raw_gps_pos = (msg.lat / 1e7, msg.lon / 1e7, raw_alt_msl, raw_cog)
                 raw_gps_pos_ts = mono
+                state["raw_position"] = {
+                    "lat": raw_gps_pos[0],
+                    "lon": raw_gps_pos[1],
+                    "alt_msl": raw_gps_pos[2],
+                    "fix_type": fix_type,
+                    "satellites": msg.satellites_visible,
+                    "eph": state["gps_raw"]["hdop"],
+                }
                 prev_pos = state.get("position") or {}
                 if prev_pos.get("lat") is None or (mono - global_pos_valid_ts > SENSOR_STALE_S):
                     state["position"] = {
@@ -409,6 +469,7 @@ def telemetry_worker(
             elif fix_type < 2:
                 raw_gps_pos = None
                 raw_gps_pos_ts = 0.0
+                state["raw_position"] = None
 
         elif msg_type == "LOCAL_POSITION_NED":
             vx, vy, vz = msg.vx, msg.vy, msg.vz
@@ -530,6 +591,10 @@ def telemetry_worker(
 
         elif msg_type in ("RC_CHANNELS", "RADIO_STATUS"):
             rssi = msg.rssi
+            if msg_type == "RADIO_STATUS":
+                last_radio_status_ts = mono
+            elif rssi == 255 and (mono - last_radio_status_ts <= 5.0) and state.get("signal") is not None:
+                continue
             sig = {"rssi": rssi,
                    "percent": round((rssi / 254) * 100) if rssi != 255 else None,
                    "source": msg_type}
@@ -543,6 +608,15 @@ def telemetry_worker(
             if connection_alive and not link_alive():
                 connection_alive = False
                 shared_state.update(connected=False, gps={}, nav={})
+                ekf_global_pos = None
+                global_pos_valid_ts = 0.0
+                raw_gps_pos = None
+                raw_gps_pos_ts = 0.0
+                state["raw_position"] = None
+                ekf_gps_rejected_latched = False
+                ekf_gps_diverged_latched = False
+                rf_was_valid = False
+                rf_oob_latched = False
 
             vel = state.get("velocity")
             if vel and mono - stamps.get("velocity", mono) > VELOCITY_STALE_S:
@@ -555,6 +629,8 @@ def telemetry_worker(
                 state["local_position"] = None
             if state.get("estimator") and mono - estimator_ts > SENSOR_STALE_S:
                 state["estimator"] = None
+            if state.get("raw_position") and (raw_gps_pos is None or mono - raw_gps_pos_ts > GPS_RAW_STALE_S):
+                state["raw_position"] = None
 
             flow_s = state.get("optical_flow")
             rf_s = state.get("rangefinder")
@@ -594,6 +670,20 @@ def telemetry_worker(
             if gps_ok and mono - last_gps_ok_time > GPS_OK_TIMEOUT_S:
                 gps_ok = False
 
+            ekf_gps_fused: bool | None = est_abs_ok if est_s is not None else None
+            ekf_gps_diff_m: float | None = None
+            if (
+                ekf_global_pos is not None
+                and global_pos_valid_ts > 0
+                and (mono - global_pos_valid_ts <= SENSOR_STALE_S)
+                and raw_gps_pos is not None
+                and (mono - raw_gps_pos_ts <= GPS_RAW_STALE_S)
+            ):
+                ekf_gps_diff_m = round(
+                    _haversine_m(ekf_global_pos[0], ekf_global_pos[1], raw_gps_pos[0], raw_gps_pos[1]),
+                    1,
+                )
+
             has_global_est = (
                 global_pos_valid_ts > 0
                 and (mono - global_pos_valid_ts <= GPS_RAW_STALE_S)
@@ -602,7 +692,10 @@ def telemetry_worker(
             global_pos_ok = gps_ok or has_global_est
 
             if gps_ok:
-                nav_source = "GPS+FLOW" if (flow_ok and rf_ok) else "GPS"
+                if est_s is not None and not est_abs_ok:
+                    nav_source = "DR+FLOW" if (flow_ok or est_rel_ok) else "DR (NO-GPS)"
+                else:
+                    nav_source = "GPS+FLOW" if (flow_ok and rf_ok) else "GPS"
             elif has_global_est:
                 nav_source = "GLOBAL"
             elif (flow_ok or est_rel_ok) and local_pos_ok:
@@ -619,6 +712,9 @@ def telemetry_worker(
                 "flow_ok": flow_ok,
                 "rangefinder_ok": rf_ok,
                 "local_pos_ok": local_pos_ok,
+                "ekf_gps_fused": ekf_gps_fused,
+                "ekf_gps_diff_m": ekf_gps_diff_m,
+                "ekf_pos_horiz_acc": est_s.get("pos_horiz_acc") if est_s else None,
             }
             if connection_alive:
                 shared_state.update(gps=state.get("gps_raw") or {}, nav=state["nav"])
@@ -633,6 +729,46 @@ def telemetry_worker(
 
             autopilot = autopilot_name()
             is_armed_now = bool(hb_state.get("armed", False))
+
+            if connection_alive and gps_ok and est_s is not None and not est_abs_ok:
+                if not ekf_gps_rejected_latched:
+                    ekf_gps_rejected_latched = True
+                    event_bus.publish_sync({
+                        "type": "alert",
+                        "timestamp": now,
+                        "level": "critical",
+                        "message": "EKF2 rejected GPS — dead-reckoning active",
+                    })
+            else:
+                ekf_gps_rejected_latched = False
+
+            if connection_alive and ekf_gps_diff_m is not None and ekf_gps_diff_m >= EKF_GPS_DIVERGENCE_WARN_M:
+                if not ekf_gps_diverged_latched:
+                    ekf_gps_diverged_latched = True
+                    event_bus.publish_sync({
+                        "type": "alert",
+                        "timestamp": now,
+                        "level": "critical",
+                        "message": f"EKF vs Raw GPS diverged ({ekf_gps_diff_m:.0f} m)",
+                    })
+            elif ekf_gps_diff_m is None or ekf_gps_diff_m < EKF_GPS_DIVERGENCE_CLEAR_M:
+                ekf_gps_diverged_latched = False
+
+            if connection_alive and is_armed_now and rf_s is not None:
+                if rf_s.get("valid", False):
+                    rf_was_valid = True
+                    rf_oob_latched = False
+                elif rf_was_valid and not rf_oob_latched:
+                    rf_oob_latched = True
+                    event_bus.publish_sync({
+                        "type": "alert",
+                        "timestamp": now,
+                        "level": "warning",
+                        "message": "LiDAR out of range — no AGL fallback",
+                    })
+            elif not is_armed_now or not connection_alive:
+                rf_was_valid = False
+                rf_oob_latched = False
             if not connection_alive or not is_armed_now or gps_ok:
                 gps_lost_since = 0.0
                 gps_fallback_latched = False

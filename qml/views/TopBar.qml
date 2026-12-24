@@ -248,6 +248,19 @@ Rectangle {
                     }
                     Item { width: menu.availableWidth; height: 11
                            Rectangle { anchors.centerIn: parent; width: parent.width - 16; height: 1; color: Token.color_ui_line } }
+                    Item {                            // telemetry log row
+                        visible: Telemetry.tlogPath !== ""
+                        width: menu.availableWidth; height: 28
+                        Text {
+                            anchors.left: parent.left; anchors.leftMargin: 10
+                            anchors.right: parent.right; anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            elide: Text.ElideMiddle
+                            text: "Log: " + Telemetry.tlogPath
+                            font.pixelSize: 10
+                            color: Token.color_status_ok
+                        }
+                    }
                     Item {                            // about row
                         width: menu.availableWidth; height: 30
                         Text {
@@ -316,6 +329,37 @@ Rectangle {
                 }
             }
         }
+
+        Rectangle {
+            objectName: "joystickTxTopPill"
+            visible: typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled
+            anchors.verticalCenter: parent.verticalCenter
+            height: 26; width: jTxRow.implicitWidth + 18; radius: 13
+            color: Qt.alpha(Token.color_status_warn, 0.22)
+            border.width: 1
+            border.color: Token.color_status_warn
+            Row {
+                id: jTxRow
+                anchors.centerIn: parent
+                spacing: 6
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 7; height: 7; radius: 3.5
+                    color: Token.color_status_warn
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "STICK TX"
+                    font.pixelSize: 11; font.weight: Font.DemiBold
+                    color: Token.color_status_warn
+                }
+            }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler {
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: if (typeof Joystick !== "undefined" && Joystick !== null) Joystick.setPanelOpen(!Joystick.panelOpen)
+            }
+        }
     }
 
     // ---- right cluster ----------------------------------------------------------------
@@ -323,7 +367,9 @@ Rectangle {
         anchors.right: parent.right
         anchors.rightMargin: 14
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 16
+        spacing: 14
+
+        MessagesIndicator { anchors.verticalCenter: parent.verticalCenter }
 
         Column {
             anchors.verticalCenter: parent.verticalCenter

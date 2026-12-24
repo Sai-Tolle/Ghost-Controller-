@@ -147,6 +147,16 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
             if etype == "alert":
                 telemetry._push_backend_alert(
                     str(event.get("level", "warn")), str(event.get("message", "")))
+            elif etype == "command_result":
+                telemetry.recordCommand(
+                    str(event.get("command", "")),
+                    event.get("result") if isinstance(event.get("result"), dict) else {},
+                )
+            elif etype == "command_rejected":
+                telemetry.recordCommand(
+                    str(event.get("command", "")),
+                    {"error": f"Blocked: {event.get('reason', 'REJECTED')}"},
+                )
             elif etype == "health" and hasattr(src, "on_backend_event"):
                 # BackendRuntimeSource keeps the latest health snapshot for
                 # the HUD's ready/reason pill (web useHealthStore parity).
@@ -168,8 +178,10 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     radios = RadioSystems(video, link)
     params = ParamController(runtime)
     from app.bridge.camera import CameraController
+    from app.bridge.joystick import JoystickController
     from app.bridge.touch import TouchController
     camera = CameraController(runtime)
+    joystick = JoystickController(runtime)
     touch = TouchController(app)
     vision_enabled = os.environ.get("GH_ENABLE_VISION", "0" if sys.platform == "win32" else "1") != "0"
     vision = None
@@ -188,6 +200,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     engine.rootContext().setContextProperty("Radios", radios)
     engine.rootContext().setContextProperty("Params", params)
     engine.rootContext().setContextProperty("Camera", camera)
+    engine.rootContext().setContextProperty("Joystick", joystick)
     engine.rootContext().setContextProperty("Touch", touch)
     engine.rootContext().setContextProperty("Vision", vision)
     # NOTE: no image://map provider any more — tiles load as file:// URLs
@@ -274,6 +287,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
 
     rc = app.exec()
     mission.flush()          # persist a pending debounced save
+    joystick.shutdown()
     if runtime is not None:
         runtime.stop()       # close the MAVLink transport cleanly
     # Destroy the QML engine while the controllers are still alive, so QML

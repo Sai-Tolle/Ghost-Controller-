@@ -319,7 +319,25 @@ Item {
             label: nudgePad.visible ? "Hide Guided Move" : "Guided Move (Nudge) ›"
             onClicked: {
                 takeoffPopover.close()
+                if (typeof Joystick !== "undefined" && Joystick !== null) Joystick.setPanelOpen(false)
                 root.nudgeOpen = !root.nudgeOpen
+            }
+        }
+        HudCmdButton {
+            objectName: "manualStickToggleBtn"
+            visible: typeof Joystick !== "undefined" && Joystick !== null
+            width: parent.width
+            label: (typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled)
+                   ? "Manual Stick · TX ON"
+                   : (typeof Joystick !== "undefined" && Joystick !== null && Joystick.panelOpen)
+                     ? "Hide Manual Stick" : "Manual Stick ›"
+            tone: (typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled) ? "danger" : "neutral"
+            onClicked: {
+                takeoffPopover.close()
+                root.nudgeOpen = false
+                if (typeof Joystick !== "undefined" && Joystick !== null) {
+                    Joystick.setPanelOpen(!Joystick.panelOpen)
+                }
             }
         }
         HudCmdButton {
@@ -335,6 +353,14 @@ Item {
             tone: "danger"
             onDoubleClicked: Vehicle.kill()
         }
+    }
+
+    VirtualStickOverlay {
+        id: virtualStickOverlay
+        visible: typeof Joystick !== "undefined" && Joystick !== null && Joystick.panelOpen
+        anchors.left: parent.left; anchors.leftMargin: 292
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+        z: 15
     }
 
     TakeoffPopover {

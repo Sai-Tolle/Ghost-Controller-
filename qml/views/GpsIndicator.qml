@@ -14,6 +14,8 @@ Item {
     readonly property string navSource: tm.nav_source || "NONE"
     readonly property int flowQuality: tm.flow_quality !== undefined ? tm.flow_quality : -1
     readonly property bool flowNavActive: linked && fixType < 3 && (navSource === "FLOW+RNG" || navSource === "FLOW" || navSource === "LOCAL")
+    readonly property bool ekfRejected: linked && tm.ekf_gps_fused === false && fixType >= 3
+    readonly property bool ekfDiverged: linked && typeof tm.ekf_gps_diff_m === "number" && tm.ekf_gps_diff_m >= 15.0
     readonly property var fixLabels: [
         { label: "No GPS", tone: "dim" }, { label: "No Fix", tone: "bad" },
         { label: "2D Fix", tone: "warn" }, { label: "3D Fix", tone: "ok" },
@@ -22,6 +24,7 @@ Item {
     ]
     readonly property var fix: fixLabels[Math.max(0, Math.min(fixType, fixLabels.length - 1))]
     readonly property string tone: !linked ? "dim"
+                                 : (ekfRejected || ekfDiverged) ? "bad"
                                  : (fix.tone === "ok" || fix.tone === "info") && sats >= 6 ? fix.tone
                                  : flowNavActive ? ((flowQuality >= 30 || flowQuality < 0) ? "info" : "warn")
                                  : fix.tone === "bad" || fix.tone === "dim" ? "bad"
@@ -66,6 +69,8 @@ Item {
                 spacing: 2
                 Text {
                     text: !root.linked ? "NAV · —"
+                        : root.ekfRejected ? "GPS · EKF REJ"
+                        : root.ekfDiverged ? "GPS · DRIFT"
                         : root.flowNavActive ? ("NAV · " + root.navSource)
                         : ("GPS · " + root.fix.label)
                     font.pixelSize: 11
@@ -199,6 +204,17 @@ Item {
             }
             Rule {}
             Line { label: "Nav Source"; value: root.linked ? root.navSource : "–"; valueColor: root.accent }
+            Line { label: "EKF GPS"; value: !root.linked ? "–"
+                   : root.tm.ekf_gps_fused === true ? "Fused"
+                   : root.tm.ekf_gps_fused === false ? "Rejected (DR)" : "–"
+                   valueColor: !root.linked || root.tm.ekf_gps_fused === null || root.tm.ekf_gps_fused === undefined ? Token.color_text_muted
+                             : root.tm.ekf_gps_fused ? Token.color_status_ok : Token.color_status_danger }
+            Line {
+                visible: root.linked && typeof root.tm.ekf_gps_diff_m === "number"
+                label: "EKF–GPS Drift"
+                value: root.num(root.tm.ekf_gps_diff_m, 1, " m")
+                valueColor: root.dopColor(root.tm.ekf_gps_diff_m, 5.0, 15.0)
+            }
             Line { label: "Rangefinder"; value: root.linked && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
                    ? (Number(root.tm.rangefinder_m).toFixed(2) + " m") : "–"
                    valueColor: !root.linked || root.tm.rangefinder_m === null ? Token.color_text_muted
@@ -224,6 +240,13 @@ Item {
             Rule {}
             Line { label: "Latitude"; value: root.linked ? root.num(root.tm.lat, 7) : "–" }
             Line { label: "Longitude"; value: root.linked ? root.num(root.tm.lon, 7) : "–" }
+            Line {
+                visible: root.linked && typeof root.tm.raw_lat === "number" && typeof root.tm.raw_lon === "number"
+                         && ((root.tm.ekf_gps_diff_m || 0) >= 5.0 || root.ekfRejected)
+                label: "Raw GPS"
+                value: root.num(root.tm.raw_lat, 6) + ", " + root.num(root.tm.raw_lon, 6)
+                valueColor: Token.color_status_warn
+            }
             Line { label: "Altitude"; value: root.linked ? root.num(root.tm.altitude, 1, " m") : "–" }
         }
     }

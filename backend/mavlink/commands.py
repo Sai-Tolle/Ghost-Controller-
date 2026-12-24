@@ -43,6 +43,7 @@ class CommandHandler:
         self.local_position_queue = deque(maxlen=8)
         self.attitude_queue = deque(maxlen=8)
         self.gps_raw_queue = deque(maxlen=8)
+        self.estimator_queue = deque(maxlen=4)
 
     # ------------------------------------------------------------------ plumbing
     def _get_master(self):
@@ -76,6 +77,8 @@ class CommandHandler:
             self.attitude_queue.append((time.monotonic(), msg))
         elif msg_type == "GPS_RAW_INT":
             self.gps_raw_queue.append((time.monotonic(), msg))
+        elif msg_type == "ESTIMATOR_STATUS":
+            self.estimator_queue.append((time.monotonic(), msg))
 
     def _latest_position(self):
         if not self.position_queue:
@@ -113,6 +116,14 @@ class CommandHandler:
             and -1_800_000_000 <= lon <= 1_800_000_000
         )
 
+    def _ekf_has_global_pos(self) -> bool:
+        if not self.estimator_queue:
+            return True
+        ts, est = self.estimator_queue[-1]
+        if time.monotonic() - ts > POSITION_MAX_AGE_S:
+            return True
+        return bool(int(getattr(est, "flags", 0) or 0) & 16)
+
     def _current_mode(self) -> str:
         if not self.heartbeat_queue:
             return "UNKNOWN"
@@ -123,8 +134,11 @@ class CommandHandler:
         return decode_mode(hb.custom_mode, ap)
 
     def _mode_exists(self, mode: str) -> bool:
-        if self.mode_registry is not None and self.mode_registry.resolve(mode) is not None:
-            return True
+        if self.mode_registry is not None:
+            if self.mode_registry.resolve(mode) is not None:
+                return True
+            if getattr(self.mode_registry, "_by_name", None):
+                return False
         return mode in self._get_mode_map()
 
     def _is_armed(self):
@@ -483,12 +497,14 @@ class CommandHandler:
         return self._verdict(ack, "Landing", "land")
 
     def rtl(self):
-        if self._get_autopilot() == "PX4" and not self._has_valid_gps() and self._mode_exists("TRACEBACK"):
+        ekf_global_ok = self._ekf_has_global_pos()
+        if self._get_autopilot() == "PX4" and (not self._has_valid_gps() or not ekf_global_ok) and self._mode_exists("TRACEBACK"):
             res = self.set_mode("TRACEBACK")
-            if "error" in res:
-                return res
-            return {"status": "Traceback (Smart RTL) triggered — no GPS"}
+            if "error" not in res:
+                return {"status": "Traceback (Smart RTL) triggered — no GPS"}
         ack = self._long(mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH)
+        if ack not in (None, "NOT_CONNECTED") and ack.result != mavutil.mavlink.MAV_RESULT_ACCEPTED and not ekf_global_ok:
+            return {"error": f"RTL rejected ({_result_name(ack.result)}) — EKF2 rejected GPS; use ALTCTL / STABILIZED or LAND"}
         return self._verdict(ack, "RTL triggered", "RTL")
 
     # ------------------------------------------------------------------- MISSION
