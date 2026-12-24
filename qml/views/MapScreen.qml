@@ -132,12 +132,40 @@ Item {
         }
     }
 
-    // ---- FLIGHT DATA (top left) ------------------------------------------------------------
+    // ---- Left Action Rail (persistent across Flight View & Full Map) -----------------------
+    LeftActionRail {
+        id: mapRail
+        visible: !root.plannerMode
+        anchors.left: parent.left; anchors.leftMargin: 8
+        anchors.top: parent.top; anchors.topMargin: root.topInset + 8
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+        z: 14
+        linked: Boolean(root.tm.connected)
+        armed: Boolean(root.tm.armed)
+        mode: String(root.tm.mode || "STANDBY")
+        guidedActive: false
+        takeoffOpen: mapTakeoffPopover.opened
+        onToggleTakeoff: mapTakeoffPopover.opened ? mapTakeoffPopover.close() : mapTakeoffPopover.open()
+    }
+    TakeoffPopover {
+        id: mapTakeoffPopover
+        x: 82
+        y: root.topInset + 72
+        onTakeoffRequested: function(altMetres) { Vehicle.takeoff(altMetres) }
+    }
+    RcMonitorPanel {
+        visible: !root.plannerMode && typeof RcMonitor !== "undefined" && RcMonitor !== null && RcMonitor.panelOpen
+        anchors.left: parent.left; anchors.leftMargin: 82
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+        z: 15
+    }
+
+    // ---- FLIGHT DATA 2-column grid (top left, clears Left Rail) ----------------------------
     Rectangle {
         visible: !root.plannerMode
         anchors.top: parent.top; anchors.topMargin: root.topInset + 12
-        anchors.left: parent.left; anchors.leftMargin: 12
-        width: 220
+        anchors.left: parent.left; anchors.leftMargin: 86
+        width: 224
         height: fdCol.implicitHeight + 24
         radius: Token.dimension_radius_lg
         color: Token.color_ui_glass
@@ -150,96 +178,78 @@ Item {
             anchors.fill: parent
             anchors.margins: 14
             anchors.topMargin: 12
-            spacing: 0
+            spacing: 8
             Text {
-                text: "Flight Data"
-                font.pixelSize: Token.typography_size_lg; font.weight: Font.DemiBold
-                color: Token.color_ui_text
-                bottomPadding: 6
+                text: "FLIGHT DATA"
+                font.pixelSize: 10; font.weight: Font.Bold
+                color: Token.color_text_muted
             }
-            Repeater {
-                model: [
-                    { label: "Altitude",     value: root.tm.altitude.toFixed(1),   unit: " m" },
-                    { label: "Speed",   value: root.tm.speed.toFixed(1),      unit: " m/s" },
-                    { label: "Climb",   value: (root.tm.climb >= 0 ? "+" : "") + root.tm.climb.toFixed(1), unit: " m/s" },
-                    { label: "Heading", value: root.tm.heading.toFixed(1),    unit: "°" },
-                    { label: "Roll",    value: root.tm.roll.toFixed(1),       unit: "°" },
-                    { label: "Pitch",   value: root.tm.pitch.toFixed(1),      unit: "°" },
-                    { label: "Yaw",     value: root.tm.heading.toFixed(1),    unit: "°" },
-                ]
-                delegate: Item {
-                    id: fdRow
-                    required property var modelData
-                    required property int index
-                    width: fdCol.width; height: 28
-                    Rectangle { visible: fdRow.index > 0; anchors.top: parent.top; width: parent.width; height: 1; color: Token.color_ui_line }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: fdRow.modelData.label
-                        font.pixelSize: 13
-                        color: Token.color_ui_textDim
-                    }
-                    Text {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: root.tm.connected ? fdRow.modelData.value + fdRow.modelData.unit : "—"
-                        font.features: { "tnum": 1 }
-                        font.pixelSize: 13; font.weight: Font.DemiBold
-                        color: Token.color_ui_text
+            GridLayout {
+                width: parent.width; columns: 2; columnSpacing: 14; rowSpacing: 8
+                Repeater {
+                    model: [
+                        { label: "ALTITUDE",  value: root.tm.altitude.toFixed(1), unit: " M" },
+                        { label: "SPEED",     value: root.tm.speed.toFixed(1),    unit: " M/S" },
+                        { label: "CLIMB",     value: (root.tm.climb >= 0 ? "+" : "") + root.tm.climb.toFixed(1), unit: " M/S" },
+                        { label: "YAW · HDG", value: Math.round((root.tm.heading % 360 + 360) % 360) + "°", unit: "" },
+                        { label: "ROLL",      value: root.tm.roll.toFixed(1) + "°",  unit: "" },
+                        { label: "PITCH",     value: root.tm.pitch.toFixed(1) + "°", unit: "" },
+                    ]
+                    delegate: Column {
+                        required property var modelData
+                        spacing: 1
+                        Text { text: modelData.label; font.pixelSize: 9; font.weight: Font.DemiBold; color: Token.color_text_muted }
+                        Row {
+                            spacing: 2
+                            Text {
+                                text: root.tm.connected ? modelData.value : "—"
+                                font.features: { "tnum": 1 }; font.pixelSize: 15; font.weight: Font.Bold; color: Token.color_ui_text
+                            }
+                            Text { visible: root.tm.connected && modelData.unit !== ""; text: modelData.unit; font.pixelSize: 10; color: Token.color_ui_textDim; y: 3 }
+                        }
                     }
                 }
             }
             Item {
                 visible: root.tm.connected && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
-                width: fdCol.width; height: 28
+                width: fdCol.width; height: 22
                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Token.color_ui_line }
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "Rangefinder"; font.pixelSize: 13; color: Token.color_ui_textDim }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "LIDAR"; font.pixelSize: 10; font.weight: Font.DemiBold; color: Token.color_text_muted }
                 Text {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                     text: root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
-                          ? Number(root.tm.rangefinder_m).toFixed(2) + " m" : "—"
-                    font.features: { "tnum": 1 }; font.pixelSize: 13; font.weight: Font.DemiBold
+                          ? (root.tm.rangefinder_ok ? Number(root.tm.rangefinder_m).toFixed(2) + " m" : "OUT OF RANGE") : "—"
+                    font.features: { "tnum": 1 }; font.pixelSize: 10; font.weight: Font.Bold
                     color: root.tm.rangefinder_ok ? Token.color_ui_text : Token.color_status_warn
                 }
             }
             Item {
                 visible: root.tm.connected && root.tm.local_x !== null && root.tm.local_x !== undefined
-                width: fdCol.width; height: 28
+                width: fdCol.width; height: 22
                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Token.color_ui_line }
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "Local N / E"; font.pixelSize: 13; color: Token.color_ui_textDim }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "LOCAL N / E"; font.pixelSize: 10; font.weight: Font.DemiBold; color: Token.color_text_muted }
                 Text {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                     text: root.tm.local_x !== null && root.tm.local_x !== undefined
                           ? (Number(root.tm.local_x).toFixed(1) + ", " + Number(root.tm.local_y).toFixed(1) + " m") : "—"
-                    font.features: { "tnum": 1 }; font.pixelSize: 13; font.weight: Font.DemiBold
+                    font.features: { "tnum": 1 }; font.pixelSize: 10; font.weight: Font.DemiBold
                     color: Token.color_ui_text
                 }
             }
         }
     }
 
-    // ---- speed / heading pill (bottom left; top centre belongs to the alert banner) -------------
-    Rectangle {
+    // ---- bottom-centre unified Speed / Compass / Altitude pod ------------------------------
+    BottomFlightPod {
         visible: !root.plannerMode
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.width < 1260 ? 24 : 34
         anchors.bottom: parent.bottom; anchors.bottomMargin: 16
-        anchors.left: parent.left; anchors.leftMargin: 12
-        width: hudRow.implicitWidth + 28; height: 34; radius: 17
-        color: Token.color_ui_glass
-        border.width: 1
-        border.color: Token.color_ui_line
-        z: 5
-        Row {
-            id: hudRow
-            anchors.centerIn: parent
-            spacing: 12
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: (root.tm.connected ? root.tm.speed.toFixed(1) + " m/s" : "—")
-                      + "   " + Math.round((root.tm.heading % 360 + 360) % 360) + "°"
-                font.pixelSize: 13; font.weight: Font.Medium
-                color: Token.color_ui_text
-            }
-        }
+        z: 12
+        tm: root.tm
+        linked: Boolean(root.tm.connected)
+        heading: Number(root.tm.heading || 0)
+        compact: root.width < 1260
     }
 
     // ---- OFFLINE + PLANNER + collapse (top right) ---------------------------------------------

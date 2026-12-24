@@ -271,14 +271,18 @@ Item {
         id: visionCard
         objectName: "visionControlCard"
         anchors.right: parent.right
-        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.rightMargin: (typeof Theme !== "undefined" && Theme !== null && Theme.hudTapes && root.link)
+                             ? Token.dimension_hud_tapeWidth + 14 : 16
         anchors.bottom: parent.bottom
         anchors.bottomMargin: (typeof Video !== "undefined" && Video !== null && Video.pipEnabled) ? 186 : 16
-        width: root.vMode === "depth" ? 300 : 268
+        width: root.vMode === "depth" ? 310 : (parent.width < 1260 ? 248 : 276)
         height: cardCol.implicitHeight + 24
         radius: Token.dimension_radius_xl
         color: Token.color_ui_glassStrong
-        border.width: 1; border.color: Token.color_ui_line
+        border.width: 1
+        border.color: (root.hasVision && Vision.engaged) ? Token.color_status_ok
+                    : root.activeMode ? Token.color_accent_primary
+                    : Token.color_ui_line
         z: 16
         SoftShadow { visible: true }
 
@@ -286,14 +290,23 @@ Item {
             id: cardCol
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
             anchors.margins: 12
-            spacing: 8
+            spacing: 7
 
             Item {
                 width: parent.width; height: 22
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Vision Offboard"
-                    font.pixelSize: 13; font.weight: Font.DemiBold; color: Token.color_ui_text
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                    Rectangle {
+                        width: 7; height: 7; radius: 3.5; anchors.verticalCenter: parent.verticalCenter
+                        color: (root.hasVision && Vision.engaged) ? Token.color_status_ok
+                             : (root.hasVision && Vision.connected) ? Token.color_accent_primary
+                             : Token.color_text_muted
+                    }
+                    Text {
+                        text: "Vision Offboard"
+                        font.pixelSize: 13; font.weight: Font.DemiBold; color: Token.color_ui_text
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
                 Rectangle {
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -309,6 +322,19 @@ Item {
                         color: root.hasVision && Vision.connected ? Token.color_status_ok : Token.color_text_muted
                     }
                 }
+            }
+
+            Text {
+                width: parent.width
+                elide: Text.ElideRight
+                text: root.vMode === "person_track"
+                      ? "ROS2 /vision/target_lock · YOLO Tracker"
+                      : root.vMode === "depth"
+                      ? "ROS2 /depth/map_cloud · Trajectory"
+                      : "Micro-XRCE-DDS · /fmu/out/* synced"
+                font.family: "JetBrains Mono"
+                font.pixelSize: 9
+                color: Token.color_text_muted
             }
 
             SegControl {

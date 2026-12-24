@@ -110,11 +110,20 @@ ApplicationWindow {
         onOpenConnection: linkDialog.open()
     }
 
+    Rectangle {
+        visible: root.videoOpen && root.viewMode !== "planner" && root.viewMode !== "params"
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.36)
+        z: 29
+        TapHandler { onTapped: root.videoOpen = false }
+    }
     VideoSourcePanel {
         open: root.videoOpen && root.viewMode !== "planner" && root.viewMode !== "params"
-        anchors { right: parent.right; bottom: parent.bottom; rightMargin: 12 + Token.dimension_hud_tapeWidth; bottomMargin: 56 }
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: 8
         z: 30
-        maxHeight: parent.height - 56 - 64
+        maxHeight: parent.height - 96
         onCloseRequested: root.videoOpen = false
     }
 

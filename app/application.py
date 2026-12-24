@@ -178,10 +178,10 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     radios = RadioSystems(video, link)
     params = ParamController(runtime)
     from app.bridge.camera import CameraController
-    from app.bridge.joystick import JoystickController
+    from app.bridge.rc_monitor import RcMonitorController
     from app.bridge.touch import TouchController
     camera = CameraController(runtime)
-    joystick = JoystickController(runtime)
+    rc_monitor = RcMonitorController(telemetry=telemetry, params=params, vehicle=vehicle)
     touch = TouchController(app)
     vision_enabled = os.environ.get("GH_ENABLE_VISION", "0" if sys.platform == "win32" else "1") != "0"
     vision = None
@@ -200,7 +200,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
     engine.rootContext().setContextProperty("Radios", radios)
     engine.rootContext().setContextProperty("Params", params)
     engine.rootContext().setContextProperty("Camera", camera)
-    engine.rootContext().setContextProperty("Joystick", joystick)
+    engine.rootContext().setContextProperty("RcMonitor", rc_monitor)
     engine.rootContext().setContextProperty("Touch", touch)
     engine.rootContext().setContextProperty("Vision", vision)
     # NOTE: no image://map provider any more — tiles load as file:// URLs
@@ -287,7 +287,7 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
 
     rc = app.exec()
     mission.flush()          # persist a pending debounced save
-    joystick.shutdown()
+    rc_monitor.shutdown()
     if runtime is not None:
         runtime.stop()       # close the MAVLink transport cleanly
     # Destroy the QML engine while the controllers are still alive, so QML

@@ -35,7 +35,7 @@ Item {
         }
         return null
     }
-    Rectangle { anchors.fill: parent; color: Token.color_hud_videoBg }
+    Rectangle { anchors.fill: parent; color: root.showVideo ? "#000000" : Token.color_hud_videoBg }
     Image {
         id: videoImg
         anchors.fill: parent
@@ -111,7 +111,7 @@ Item {
     HeadingTape {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: root.topInset + 56
+        anchors.topMargin: root.topInset + 22
         width: Math.min(480, parent.width * 0.36)
         heading: root.tm.heading
         visible: root.link
@@ -119,7 +119,7 @@ Item {
     RollArc {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
-        anchors.topMargin: root.topInset + 140
+        anchors.topMargin: root.topInset + 104
         width: 300; height: 64
         roll: root.tm.roll
         visible: root.link
@@ -167,15 +167,15 @@ Item {
         }
     }
 
-    // ---- tapes ---------------------------------------------------------------------------
+    // ---- tapes (optional via Ghost Controller ▾ → Speed / altitude tapes) ----------------
     EdgeTape {
-        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: root.topInset }
+        anchors { left: parent.left; leftMargin: 72; top: parent.top; bottom: parent.bottom; topMargin: root.topInset }
         width: Token.dimension_hud_tapeWidth
         value: root.tm.speed; step: 1
         minValue: 0
         title: "Speed"; readout: root.tm.speed.toFixed(1); unit: "m/s"
         side: "left"
-        visible: root.link
+        visible: root.link && Theme.hudTapes
     }
     EdgeTape {
         anchors { right: parent.right; top: parent.top; bottom: parent.bottom; topMargin: root.topInset }
@@ -183,18 +183,20 @@ Item {
         value: root.tm.altitude; step: 2
         title: "Altitude"; readout: root.tm.altitude.toFixed(1); unit: "m"
         side: "right"
-        visible: root.link
+        visible: root.link && Theme.hudTapes
     }
 
-    // ---- map button (top right) -------------------------------------------------------------
+    // ---- top-right map button + inline mini-map card ------------------------------------
+    property bool miniMapOpen: false
     Rectangle {
         id: mapBtn
         objectName: "mapBtn"
         width: 44; height: 44; radius: 22
+        visible: !root.miniMapOpen
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 16
         anchors.right: parent.right
-        anchors.rightMargin: 16
+        anchors.rightMargin: Theme.hudTapes && root.link ? Token.dimension_hud_tapeWidth + 14 : 16
         color: mapTap.pressed ? Token.color_ui_glassStrong : Token.color_ui_glass
         border.width: 1
         border.color: mapHover.hovered ? Token.color_ui_lineStrong : Token.color_ui_line
@@ -206,167 +208,102 @@ Item {
         TapHandler {
             id: mapTap
             gesturePolicy: TapHandler.ReleaseWithinBounds
-            onTapped: root.openMap()          // was `Window.window.viewMode = "map"`, which is null inside a handler
+            onTapped: root.miniMapOpen = true
         }
     }
 
-    // ---- command dock (bottom left) ----------------------------------------------------------
     Rectangle {
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: 16
-        anchors.bottomMargin: 16
-        width: 264
-        height: dock.implicitHeight + 28
-        radius: Token.dimension_radius_xl
-        color: Token.color_ui_glass
-        border.width: 1
-        border.color: Token.color_ui_line
+        id: miniMapCard
+        objectName: "miniMapCard"
+        visible: root.miniMapOpen
+        anchors.top: parent.top
+        anchors.topMargin: root.topInset + 14
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.hudTapes && root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        width: 266; height: 172; radius: 14
+        color: Token.color_ui_glassStrong
+        border.width: 1; border.color: Token.color_ui_lineStrong
+        clip: true
+        z: 13
         SoftShadow { visible: true }
+
+        Loader {
+            anchors.fill: parent
+            active: root.miniMapOpen
+            sourceComponent: MapView {
+                enabled: false
+                plannerMode: false
+            }
+        }
+        Rectangle {
+            x: 10; y: 10; width: 42; height: 22; radius: 11
+            color: Qt.rgba(0.08, 0.09, 0.11, 0.85)
+            Text { anchors.centerIn: parent; text: "MAP"; font.pixelSize: 10; font.weight: Font.Bold; color: "#FFFFFF" }
+        }
+        Rectangle {
+            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
+            width: 24; height: 24; radius: 12
+            color: Qt.rgba(0.08, 0.09, 0.11, 0.85)
+            Icon { anchors.centerIn: parent; name: "xmark"; size: 11; color: "#FFFFFF" }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: root.miniMapOpen = false }
+        }
+        Rectangle {
+            objectName: "miniMapFullBtn"
+            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 10
+            width: 86; height: 26; radius: 13
+            color: Qt.rgba(0.08, 0.09, 0.11, 0.88)
+            border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.25)
+            Row {
+                anchors.centerIn: parent; spacing: 5
+                Icon { name: "expand"; size: 11; color: "#FFFFFF"; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: "FULL MAP"; font.pixelSize: 9; font.weight: Font.Bold; color: "#FFFFFF"; anchors.verticalCenter: parent.verticalCenter }
+            }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler { onTapped: root.openMap() }
+        }
     }
-    Column {
-        id: dock
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: 30
-        anchors.bottomMargin: 30
-        width: 236
-        spacing: 8
-        enabled: root.link
 
-        Item {                                        // dock header: title + armed state
-            width: parent.width; height: 24
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Commands"
-                font.pixelSize: Token.typography_size_lg; font.weight: Font.DemiBold
-                color: Token.color_ui_text
-            }
-            Rectangle {
-                id: dockState
-                readonly property color tone: !root.link ? Token.color_text_muted
-                                            : root.tm.armed ? Token.color_status_warn : Token.color_status_ok
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                width: dockStateText.implicitWidth + 16; height: 20; radius: 10
-                color: Qt.alpha(tone, 0.18)
-                Text {
-                    id: dockStateText
-                    anchors.centerIn: parent
-                    text: !root.link ? "Offline" : root.tm.armed ? "Armed" : "Safe"
-                    font.pixelSize: 11; font.weight: Font.DemiBold
-                    color: dockState.tone
-                }
-            }
-        }
-
-        GridLayout {
-            width: parent.width
-            columns: 2
-            columnSpacing: 8
-            rowSpacing: 8
-            HudCmdButton {
-                objectName: "armBtn"
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                label: root.tm.armed ? "Disarm" : "Arm"
-                onClicked: root.tm.armed ? Vehicle.disarm() : Vehicle.arm()
-            }
-            HudCmdButton {
-                objectName: "takeoffBtn"
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                label: "Takeoff"
-                sublabel: Vehicle.takeoffAltitude.toFixed(0) + " m"
-                onClicked: {
-                    if (takeoffPopover.opened) {
-                        takeoffPopover.close()
-                    } else {
-                        root.nudgeOpen = false
-                        takeoffPopover.open()
-                    }
-                }
-            }
-            HudCmdButton {
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                label: "Land"
-                onClicked: Vehicle.land()
-            }
-            HudCmdButton {
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                label: "RTL"
-                onClicked: Vehicle.rtl()
-            }
-            HudCmdButton {
-                objectName: "holdBtn"
-                readonly property bool hasTb: typeof Vehicle !== "undefined" && Vehicle !== null && Vehicle.tracebackAvailable
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                Layout.columnSpan: hasTb ? 1 : 2
-                label: "Hold"
-                onClicked: Vehicle.hold()
-            }
-            HudCmdButton {
-                objectName: "tracebackBtn"
-                visible: typeof Vehicle !== "undefined" && Vehicle !== null && Vehicle.tracebackAvailable
-                Layout.fillWidth: true; Layout.preferredHeight: 40
-                label: "Traceback"
-                tone: "primary"
-                onClicked: Vehicle.traceback()
-            }
-        }
-        HudCmdButton {
-            objectName: "nudgeToggleBtn"
-            visible: root.guidedActive
-            width: parent.width
-            label: nudgePad.visible ? "Hide Guided Move" : "Guided Move (Nudge) ›"
-            onClicked: {
+    // ---- Left Vertical Action Rail -------------------------------------------------------
+    LeftActionRail {
+        id: leftRail
+        anchors.left: parent.left; anchors.leftMargin: 8
+        anchors.top: parent.top; anchors.topMargin: root.topInset + 8
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 8
+        z: 14
+        linked: root.link
+        armed: root.tm.armed
+        mode: String(root.tm.mode || "STANDBY")
+        guidedActive: root.guidedActive
+        nudgeOpen: root.nudgeOpen
+        takeoffOpen: takeoffPopover.opened
+        onToggleTakeoff: {
+            if (takeoffPopover.opened) {
                 takeoffPopover.close()
-                if (typeof Joystick !== "undefined" && Joystick !== null) Joystick.setPanelOpen(false)
-                root.nudgeOpen = !root.nudgeOpen
-            }
-        }
-        HudCmdButton {
-            objectName: "manualStickToggleBtn"
-            visible: typeof Joystick !== "undefined" && Joystick !== null
-            width: parent.width
-            label: (typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled)
-                   ? "Manual Stick · TX ON"
-                   : (typeof Joystick !== "undefined" && Joystick !== null && Joystick.panelOpen)
-                     ? "Hide Manual Stick" : "Manual Stick ›"
-            tone: (typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled) ? "danger" : "neutral"
-            onClicked: {
-                takeoffPopover.close()
+            } else {
                 root.nudgeOpen = false
-                if (typeof Joystick !== "undefined" && Joystick !== null) {
-                    Joystick.setPanelOpen(!Joystick.panelOpen)
-                }
+                takeoffPopover.open()
             }
         }
-        HudCmdButton {
-            width: parent.width
-            label: "Start Mission"
-            tone: "primary"
-            enabled: root.link && Mission.commandable && Mission.waypoints.length > 0
-            onClicked: Mission.startMission()
-        }
-        HudCmdButton {
-            width: parent.width
-            label: "Kill Switch"
-            tone: "danger"
-            onDoubleClicked: Vehicle.kill()
+        onToggleNudge: {
+            takeoffPopover.close()
+            if (typeof RcMonitor !== "undefined" && RcMonitor !== null) RcMonitor.setPanelOpen(false)
+            root.nudgeOpen = !root.nudgeOpen
         }
     }
 
-    VirtualStickOverlay {
-        id: virtualStickOverlay
-        visible: typeof Joystick !== "undefined" && Joystick !== null && Joystick.panelOpen
-        anchors.left: parent.left; anchors.leftMargin: 292
+    RcMonitorPanel {
+        id: rcMonitorOverlay
+        visible: typeof RcMonitor !== "undefined" && RcMonitor !== null && RcMonitor.panelOpen
+        anchors.left: parent.left; anchors.leftMargin: 82
         anchors.bottom: parent.bottom; anchors.bottomMargin: 16
         z: 15
     }
 
     TakeoffPopover {
         id: takeoffPopover
-        x: 292
-        y: Math.max(16, root.height - height - 16)
+        x: 82
+        y: root.topInset + 72
         onTakeoffRequested: function(altMetres) {
             Vehicle.takeoff(altMetres)
         }
@@ -378,7 +315,7 @@ Item {
         objectName: "nudgePad"
         visible: root.guidedActive && root.nudgeOpen
         enabled: root.guidedActive
-        anchors.left: parent.left; anchors.leftMargin: 292
+        anchors.left: parent.left; anchors.leftMargin: 82
         anchors.bottom: parent.bottom; anchors.bottomMargin: 16
         width: 232
         height: nudgeCol.implicitHeight + 28
@@ -415,103 +352,36 @@ Item {
         }
     }
 
-    // ---- YAW / PITCH / CLIMB (bottom centre): one capsule, hairline-divided ----------------
-    Rectangle {
+    // ---- SPEED / COMPASS / ALTITUDE CAPSULE (bottom centre) ------------------------------
+    BottomFlightPod {
+        id: bottomFlightPod
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: root.width < 1260 ? 24 : 34
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
-        visible: root.link
-        width: attRow.implicitWidth
-        height: 52
-        radius: Token.dimension_radius_lg
-        color: Token.color_ui_glass
-        border.width: 1
-        border.color: Token.color_ui_line
-        Row {
-            id: attRow
-            anchors.verticalCenter: parent.verticalCenter
-            Repeater {
-                model: [
-                    { label: "Yaw",   value: root.tm.heading.toFixed(1) + "°" },
-                    { label: "Pitch", value: root.tm.pitch.toFixed(1) + "°" },
-                    { label: "Climb", value: (root.tm.climb >= 0 ? "+" : "") + root.tm.climb.toFixed(1) + " m/s" },
-                ]
-                delegate: Item {
-                    id: chip
-                    required property var modelData
-                    required property int index
-                    width: Math.max(92, chipCol.implicitWidth + 32)
-                    height: 52
-                    Rectangle {
-                        visible: chip.index > 0
-                        width: 1; height: 26
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: Token.color_ui_line
-                    }
-                    Column {
-                        id: chipCol
-                        anchors.centerIn: parent
-                        spacing: 1
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: chip.modelData.label
-                            font.pixelSize: 11
-                            color: Token.color_ui_textDim
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: chip.modelData.value
-                            font.features: { "tnum": 1 }
-                            font.pixelSize: 17; font.weight: Font.DemiBold
-                            color: Token.color_ui_text
-                        }
-                    }
-                }
-            }
-            Item {
-                visible: root.tm.connected && root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
-                width: visible ? Math.max(92, rngCol.implicitWidth + 32) : 0
-                height: 52
-                Rectangle {
-                    width: 1; height: 26
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Token.color_ui_line
-                }
-                Column {
-                    id: rngCol
-                    anchors.centerIn: parent
-                    spacing: 1
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: "AGL"
-                        font.pixelSize: 11
-                        color: Token.color_ui_textDim
-                    }
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: root.tm.rangefinder_m !== null && root.tm.rangefinder_m !== undefined
-                              ? Number(root.tm.rangefinder_m).toFixed(2) + " m" : "—"
-                        font.features: { "tnum": 1 }
-                        font.pixelSize: 17; font.weight: Font.DemiBold
-                        color: root.tm.rangefinder_ok ? Token.color_ui_text : Token.color_status_warn
-                    }
-                }
-            }
-        }
+        z: 12
+        tm: root.tm
+        linked: root.link
+        heading: Number(root.tm.heading || 0)
+        compact: root.width < 1260
     }
 
-    // ---- live-stream FPS (top left, only while video is flowing) ----------------------
-    Text {
+    // ---- live-stream status (top left beside rail, only while video is flowing) -----------
+    Row {
         visible: root.showVideo
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.topMargin: root.topInset + 10
-        anchors.leftMargin: 100
-        text: Video.fps.toFixed(0) + " fps"
-        font.pixelSize: 11; font.weight: Font.Medium
-        color: Qt.alpha(Token.hudInk, 0.85)
-        style: Text.Outline
-        styleColor: Token.hudInkShadow
+        anchors.leftMargin: (Theme.hudTapes && root.link) ? 172 : 88
+        spacing: 6
+        Rectangle { width: 6; height: 6; radius: 3; color: Token.color_status_ok; anchors.verticalCenter: parent.verticalCenter }
+        Text {
+            text: Video.fps.toFixed(0) + " fps" + (Video.resolution !== "" ? " · " + Video.resolution : "")
+            font.pixelSize: 11; font.weight: Font.Medium
+            color: Qt.alpha(Token.hudInk, 0.85)
+            style: Text.Outline
+            styleColor: Token.hudInkShadow
+        }
     }
 
     // ---- honest centre states -----------------------------------------------------------------------
@@ -601,10 +471,10 @@ Item {
         id: cameraHud
         objectName: "cameraHud"
         visible: root.camAvailable
-        anchors.top: mapBtn.bottom
+        anchors.top: root.miniMapOpen ? miniMapCard.bottom : mapBtn.bottom
         anchors.topMargin: 10
         anchors.right: parent.right
-        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 12 : 16
+        anchors.rightMargin: (Theme.hudTapes && root.link) ? Token.dimension_hud_tapeWidth + 14 : 16
         width: camHudCol.implicitWidth + 20
         height: camHudCol.implicitHeight + 16
         radius: Token.dimension_radius_lg
@@ -686,7 +556,7 @@ Item {
         objectName: "thermalScaleBar"
         visible: Video.thermal || (root.camAvailable && Camera.radiometric)
         anchors.right: parent.right
-        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.rightMargin: (Theme.hudTapes && root.link) ? Token.dimension_hud_tapeWidth + 14 : 16
         anchors.verticalCenter: parent.verticalCenter
         width: 50
         height: 146
@@ -729,7 +599,7 @@ Item {
         objectName: "videoPipCard"
         visible: Video.pipEnabled
         anchors.right: parent.right
-        anchors.rightMargin: root.link ? Token.dimension_hud_tapeWidth + 14 : 16
+        anchors.rightMargin: (Theme.hudTapes && root.link) ? Token.dimension_hud_tapeWidth + 14 : 16
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 16
         width: Math.min(240, parent.width * 0.28)
@@ -793,8 +663,9 @@ Item {
     }
     Rectangle {                                       // link up, no camera on this vehicle
         anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenterOffset: 34
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 84
+        anchors.bottomMargin: 146
         visible: root.link && !root.showVideo && !root.wasLive
         width: camRow.implicitWidth + 32; height: 34; radius: 17
         color: camHover.hovered ? Token.color_ui_glassStrong : Token.color_ui_glass

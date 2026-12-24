@@ -590,6 +590,21 @@ def telemetry_worker(
                 stamps["velocity"] = mono
 
         elif msg_type in ("RC_CHANNELS", "RADIO_STATUS"):
+            if msg_type == "RC_CHANNELS":
+                chancount = int(getattr(msg, "chancount", 0) or 0)
+                chans = [
+                    int(getattr(msg, f"chan{i}_raw", 65535) or 65535)
+                    for i in range(1, 9)
+                ]
+                valid_chans = [c if 800 <= c <= 2200 else 0 for c in chans]
+                rx_ok = chancount > 0 and sum(1 for c in valid_chans[:4] if c > 0) >= 4
+                state["rc_channels"] = {
+                    "chancount": chancount,
+                    "chans": valid_chans,
+                    "rssi": int(getattr(msg, "rssi", 255) or 255),
+                    "rx_ok": rx_ok,
+                    "ts": mono,
+                }
             rssi = msg.rssi
             if msg_type == "RADIO_STATUS":
                 last_radio_status_ts = mono
@@ -613,6 +628,7 @@ def telemetry_worker(
                 raw_gps_pos = None
                 raw_gps_pos_ts = 0.0
                 state["raw_position"] = None
+                state["rc_channels"] = None
                 ekf_gps_rejected_latched = False
                 ekf_gps_diverged_latched = False
                 rf_was_valid = False

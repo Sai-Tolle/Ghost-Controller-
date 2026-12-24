@@ -231,11 +231,12 @@ Popup {
         Rectangle {
             objectName: "confirmTakeoffBtn"
             width: parent.width
-            height: 42
-            radius: 21
-            color: ctaTap.pressed ? Qt.darker(Token.color_accent_primary, 1.15)
-                 : ctaHover.hovered ? Qt.lighter(Token.color_accent_primary, 1.10)
-                 : Token.color_accent_primary
+            height: 40
+            radius: 12
+            readonly property color ctaLime: "#C8FF00"
+            color: ctaTap.pressed ? Qt.darker(ctaLime, 1.12)
+                 : ctaHover.hovered ? Qt.lighter(ctaLime, 1.08)
+                 : ctaLime
             scale: ctaTap.pressed ? 0.98 : 1.0
             Behavior on color { ColorAnimation { duration: Token.motion_fast } }
             Behavior on scale { NumberAnimation { duration: Token.motion_fast; easing.type: Easing.OutCubic } }
@@ -248,7 +249,7 @@ Popup {
                     text: "↑"
                     font.pixelSize: 15
                     font.weight: Font.Bold
-                    color: Token.color_ui_onTint
+                    color: "#161618"
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -256,7 +257,7 @@ Popup {
                     font.pixelSize: 13
                     font.weight: Font.Bold
                     font.letterSpacing: 0.4
-                    color: Token.color_ui_onTint
+                    color: "#161618"
                 }
             }
             HoverHandler { id: ctaHover; cursorShape: Qt.PointingHandCursor }

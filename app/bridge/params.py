@@ -24,6 +24,13 @@ from PySide6.QtCore import (
 )
 
 
+from app.bridge.param_meta import (
+    decode_value as _decode_meta_value,
+    get_param_meta as _get_param_meta,
+    group_display_label as _group_display_label,
+)
+
+
 def _backend_params():
     # backend/ is put on sys.path by BackendRuntime; tests add it themselves.
     from mavlink import params as P
@@ -58,6 +65,12 @@ class ParamListModel(QAbstractListModel):
     KeyRole = Qt.UserRole + 8
     CompRole = Qt.UserRole + 9
     CompLabelRole = Qt.UserRole + 10
+    SummaryRole = Qt.UserRole + 11
+    ControlBadgeRole = Qt.UserRole + 12
+    DecodedValueRole = Qt.UserRole + 13
+    DecodedPendingRole = Qt.UserRole + 14
+    UnitRole = Qt.UserRole + 15
+    RebootRole = Qt.UserRole + 16
 
     def __init__(self, ctl: ParamController) -> None:
         super().__init__()
@@ -71,6 +84,12 @@ class ParamListModel(QAbstractListModel):
             self.ModifiedRole: QByteArray(b"modified"), self.ErrorRole: QByteArray(b"error"),
             self.IntegerRole: QByteArray(b"integer"), self.KeyRole: QByteArray(b"key"),
             self.CompRole: QByteArray(b"comp"), self.CompLabelRole: QByteArray(b"compLabel"),
+            self.SummaryRole: QByteArray(b"summary"),
+            self.ControlBadgeRole: QByteArray(b"controlBadge"),
+            self.DecodedValueRole: QByteArray(b"decodedValue"),
+            self.DecodedPendingRole: QByteArray(b"decodedPending"),
+            self.UnitRole: QByteArray(b"unit"),
+            self.RebootRole: QByteArray(b"rebootReq"),
         }
 
     def rowCount(self, parent=None):
@@ -142,6 +161,9 @@ class ParamController(QObject):
         if name_or_key in self._params:
             return name_or_key
         if self._P is None:
+            for k, p in self._params.items():
+                if p.get("name", k) == name_or_key and (comp_id is None or int(p.get("comp", 1)) == comp_id):
+                    return k
             return None
         parsed_cid, pname = self._P.split_param_key(name_or_key)
         cid = comp_id if comp_id is not None else parsed_cid
@@ -186,6 +208,35 @@ class ParamController(QObject):
             return self._errors.get(key, "")
         if role == M.IntegerRole:
             return self._P.is_integer_type(p["type"])
+        ptype_lbl = self._P.type_label(p["type"])
+        is_int = self._P.is_integer_type(p["type"])
+        meta = _get_param_meta(pname, ptype_lbl, is_int)
+        if role == M.SummaryRole:
+            return str(meta.get("summary", ""))
+        if role == M.ControlBadgeRole:
+            ctrl = meta.get("control", "number")
+            if ctrl == "bitmask":
+                return "Bitmask"
+            if ctrl == "enum":
+                return f"Enum ({len(meta.get('options', []))})"
+            if ctrl == "bool":
+                return "Toggle"
+            if "min" in meta and "max" in meta:
+                return f"{meta['min']}–{meta['max']}"
+            return str(meta.get("unit") or ptype_lbl)
+        if role == M.DecodedValueRole:
+            fmt = self._P.format_value(p["value"], p["type"])
+            return _decode_meta_value(pname, p["value"], fmt, ptype_lbl, is_int)
+        if role == M.DecodedPendingRole:
+            v = self._pending.get(key)
+            if v is None:
+                return ""
+            fmt = self._P.format_value(v, p["type"])
+            return _decode_meta_value(pname, v, fmt, ptype_lbl, is_int)
+        if role == M.UnitRole:
+            return str(meta.get("unit", ""))
+        if role == M.RebootRole:
+            return bool(meta.get("reboot", False))
         return None
 
     def _rebuild_rows(self) -> None:
@@ -198,8 +249,11 @@ class ParamController(QObject):
                 continue
             if self._group and _group_of(pname) != self._group:
                 continue
-            if f and f not in pname.upper():
-                continue
+            if f:
+                meta = _get_param_meta(pname)
+                haystack = f"{pname} {meta.get('summary', '')} {meta.get('description', '')}".upper()
+                if f not in haystack:
+                    continue
             if self._modified_only and key not in self._pending:
                 continue
             items.append((pname, comp, key))
@@ -223,7 +277,10 @@ class ParamController(QObject):
         ]
         if self._component >= 0 and self._component not in comp_counts:
             self._component = -1
-        self._groups = [{"name": g, "count": counts[g]} for g in sorted(counts)]
+        self._groups = [
+            {"name": g, "label": _group_display_label(g), "count": counts[g]}
+            for g in sorted(counts)
+        ]
 
     def _poll(self) -> None:
         self._apply_write_results()
@@ -365,6 +422,49 @@ class ParamController(QObject):
         self._modified_only = bool(on)
         self._rebuild_rows()
         self.viewChanged.emit()
+
+    @Slot(str, result="QVariantMap")
+    def describeParam(self, key: str) -> dict:
+        """Return rich human-readable metadata, options, bitmasks & current/staged values."""
+        rkey = self._resolve_key(key)
+        p = self._params.get(rkey) if rkey is not None else None
+        if p is None:
+            return {"found": False}
+        pname = str(p.get("name") or rkey)
+        ptype_lbl = self._P.type_label(p["type"]) if self._P else "FLOAT"
+        is_int = self._P.is_integer_type(p["type"]) if self._P else False
+        meta = _get_param_meta(pname, ptype_lbl, is_int)
+        fmt_val = self._P.format_value(p["value"], p["type"]) if self._P else str(p["value"])
+        has_pending = rkey in self._pending
+        raw_target = self._pending[rkey] if has_pending else p["value"]
+        fmt_target = self._P.format_value(raw_target, p["type"]) if self._P else str(raw_target)
+        return {
+            "found": True,
+            "key": rkey,
+            "name": pname,
+            "comp": int(p.get("comp", 1)),
+            "ptype": ptype_lbl,
+            "integer": is_int,
+            "value": fmt_val,
+            "rawValue": float(p["value"]),
+            "modified": has_pending,
+            "pending": fmt_target if has_pending else "",
+            "activeNum": float(raw_target),
+            "decodedValue": _decode_meta_value(pname, p["value"], fmt_val, ptype_lbl, is_int),
+            "decodedTarget": _decode_meta_value(pname, raw_target, fmt_target, ptype_lbl, is_int),
+            "error": self._errors.get(rkey, ""),
+            "summary": meta.get("summary", ""),
+            "description": meta.get("description", ""),
+            "control": meta.get("control", "number"),
+            "unit": meta.get("unit", ""),
+            "min": meta.get("min", None),
+            "max": meta.get("max", None),
+            "step": meta.get("step", 1 if is_int else 0.1),
+            "default": meta.get("default", None),
+            "reboot": bool(meta.get("reboot", False)),
+            "options": list(meta.get("options", [])),
+            "bits": list(meta.get("bits", [])),
+        }
 
     # ---- loading -------------------------------------------------------------------
 

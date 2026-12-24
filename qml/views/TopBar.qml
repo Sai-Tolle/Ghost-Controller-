@@ -12,6 +12,8 @@ Rectangle {
     readonly property var tm: Telemetry.telemetry
     readonly property bool linked: tm.connected
     readonly property bool sim: Telemetry.source === "simulated"
+    readonly property bool compactTop: width < 1260
+    readonly property bool hasRc: typeof RcMonitor !== "undefined" && RcMonitor !== null
     signal openVideo()
     signal openParams()
     signal openLink()
@@ -28,9 +30,9 @@ Rectangle {
     // ---- left cluster ----------------------------------------------------------
     Row {
         anchors.left: parent.left
-        anchors.leftMargin: 12
+        anchors.leftMargin: root.compactTop ? 12 : 18
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 6
+        spacing: root.compactTop ? 10 : 18
 
         Item {                                        // logo + GCS menu
             id: logoBtn
@@ -78,7 +80,7 @@ Rectangle {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "Ghost Controller"
+                    text: root.compactTop ? "Ghost" : "Ghost Controller"
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
                     color: Token.color_ui_text
@@ -211,6 +213,31 @@ Rectangle {
                                 onTapped: if (typeof Touch !== "undefined" && Touch !== null) Touch.setTouchMode(!Touch.touchMode)
                             }
                         }
+                        Item {
+                            objectName: "hudTapesToggle"
+                            width: parent.width - 20; height: 32
+                            Text {
+                                anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                text: "Speed / altitude tapes"
+                                font.pixelSize: 12; color: Token.color_ui_text
+                            }
+                            Rectangle {
+                                readonly property bool on: Theme.hudTapes
+                                anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                width: 40; height: 24; radius: 12
+                                color: on ? Token.color_accent_primary : Token.color_ui_fillPressed
+                                Rectangle {
+                                    width: 18; height: 18; radius: 9
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: parent.on ? parent.width - width - 3 : 3
+                                    color: "#FFFFFF"
+                                }
+                            }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler {
+                                onTapped: Theme.setHudTapes(!Theme.hudTapes)
+                            }
+                        }
                         Text {
                             topPadding: 6
                             text: "HUD Color"
@@ -282,40 +309,62 @@ Rectangle {
             }
         }
 
-        Rectangle { width: 1; height: 20; color: Token.color_ui_line; anchors.verticalCenter: parent.verticalCenter }
+        Rectangle { width: 1; height: 22; color: Token.color_ui_line; anchors.verticalCenter: parent.verticalCenter }
         ModeSelector { anchors.verticalCenter: parent.verticalCenter }
+
+        Rectangle { width: 1; height: 22; color: Token.color_ui_line; anchors.verticalCenter: parent.verticalCenter }
         GpsIndicator { anchors.verticalCenter: parent.verticalCenter }
 
+        Rectangle { width: 1; height: 22; color: Token.color_ui_line; anchors.verticalCenter: parent.verticalCenter }
         BatteryIndicator { anchors.verticalCenter: parent.verticalCenter }
+
+        Rectangle {
+            visible: typeof Vision !== "undefined" && Vision !== null
+            width: 1; height: 22; color: Token.color_ui_line; anchors.verticalCenter: parent.verticalCenter
+        }
 
         Rectangle {
             objectName: "visionTopPill"
             visible: typeof Vision !== "undefined" && Vision !== null
             anchors.verticalCenter: parent.verticalCenter
-            height: 26; width: vTopRow.implicitWidth + 18; radius: 13
+            height: 28; width: vTopRow.implicitWidth + 18; radius: 14
             readonly property string vm: (typeof Vision !== "undefined" && Vision !== null) ? Vision.visionMode : "off"
             readonly property bool eng: (typeof Vision !== "undefined" && Vision !== null) && Vision.engaged
-            color: vm === "off" ? Token.color_ui_fill
-                 : eng ? Qt.alpha(Token.color_status_ok, 0.22) : Qt.alpha(Token.color_accent_primary, 0.18)
+            readonly property bool vConn: (typeof Vision !== "undefined" && Vision !== null) && Vision.connected
+            color: eng ? Qt.alpha(Token.color_status_ok, 0.20)
+                 : vm !== "off" ? Qt.alpha(Token.color_accent_primary, 0.18)
+                 : Token.color_ui_fill
             border.width: 1
-            border.color: vm === "off" ? Token.color_ui_line : (eng ? Token.color_status_ok : Token.color_accent_primary)
+            border.color: eng ? Token.color_status_ok
+                        : vm !== "off" ? Token.color_accent_primary
+                        : Token.color_ui_line
             Row {
                 id: vTopRow
                 anchors.centerIn: parent
                 spacing: 6
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 7; height: 7; radius: 3.5
-                    color: parent.parent.vm === "off" ? Token.color_text_muted
-                         : parent.parent.eng ? Token.color_status_ok : Token.color_accent_primary
+                    width: 6; height: 6; radius: 3
+                    color: parent.parent.eng ? Token.color_status_ok
+                         : parent.parent.vConn ? Token.color_status_ok
+                         : Token.color_text_muted
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: parent.parent.vm === "person_track" ? (parent.parent.eng ? "Track ON" : "Track")
-                        : parent.parent.vm === "depth" ? (parent.parent.eng ? "Depth ON" : "Depth")
-                        : "Vision Off"
+                    readonly property string modeWord: parent.parent.vm === "person_track" ? "Track"
+                                                     : parent.parent.vm === "depth" ? "Depth" : "Off"
+                    readonly property string rosTag: parent.parent.vConn ? "ROS2 Live" : "ROS2"
+                    text: root.compactTop ? (rosTag + " · " + modeWord) : (rosTag + " · Vision: " + modeWord)
                     font.pixelSize: 11; font.weight: Font.DemiBold
-                    color: Token.color_ui_text
+                    color: parent.parent.eng ? Token.color_status_ok
+                         : parent.parent.vm !== "off" ? Token.color_accent_primary
+                         : Token.color_ui_text
+                }
+                Rectangle {
+                    visible: parent.parent.eng
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 44; height: 16; radius: 8; color: Token.color_status_ok
+                    Text { anchors.centerIn: parent; text: "ACTIVE"; font.pixelSize: 8; font.weight: Font.Bold; color: "#161618" }
                 }
             }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -330,34 +379,23 @@ Rectangle {
             }
         }
 
+        // RC Protection warning chip (only shown if PX4 COM_RC_IN_MODE allows MAVLink override)
         Rectangle {
-            objectName: "joystickTxTopPill"
-            visible: typeof Joystick !== "undefined" && Joystick !== null && Joystick.txEnabled
+            objectName: "rcWarnTopPill"
+            visible: root.hasRc && RcMonitor.rcWarning
             anchors.verticalCenter: parent.verticalCenter
-            height: 26; width: jTxRow.implicitWidth + 18; radius: 13
-            color: Qt.alpha(Token.color_status_warn, 0.22)
-            border.width: 1
-            border.color: Token.color_status_warn
+            height: 26; width: rcWarnRow.implicitWidth + 16; radius: 13
+            color: Qt.alpha(Token.color_status_warn, 0.20)
+            border.width: 1; border.color: Token.color_status_warn
             Row {
-                id: jTxRow
-                anchors.centerIn: parent
-                spacing: 6
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 7; height: 7; radius: 3.5
-                    color: Token.color_status_warn
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "STICK TX"
-                    font.pixelSize: 11; font.weight: Font.DemiBold
-                    color: Token.color_status_warn
-                }
+                id: rcWarnRow; anchors.centerIn: parent; spacing: 5
+                Icon { name: "warning"; size: 12; color: Token.color_status_warn; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: root.compactTop ? "RC Guard" : "RC_IN_MODE≠0"; font.pixelSize: 10; font.weight: Font.Bold; color: Token.color_status_warn; anchors.verticalCenter: parent.verticalCenter }
             }
             HoverHandler { cursorShape: Qt.PointingHandCursor }
             TapHandler {
                 gesturePolicy: TapHandler.ReleaseWithinBounds
-                onTapped: if (typeof Joystick !== "undefined" && Joystick !== null) Joystick.setPanelOpen(!Joystick.panelOpen)
+                onTapped: if (root.hasRc) RcMonitor.setPanelOpen(true)
             }
         }
     }
@@ -365,27 +403,76 @@ Rectangle {
     // ---- right cluster ----------------------------------------------------------------
     Row {
         anchors.right: parent.right
-        anchors.rightMargin: 14
+        anchors.rightMargin: root.compactTop ? 12 : 18
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 14
+        spacing: root.compactTop ? 10 : 16
+
+        // FLIGHT Timer
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14; height: 14; radius: 7; color: "transparent"
+                border.width: 1.6
+                border.color: (root.linked && root.tm.armed)
+                              ? (Token.theme === "light" ? Token.color_status_ok : "#C8FF00")
+                              : Token.color_text_muted
+            }
+            Column {
+                spacing: 0
+                Text { text: "FLIGHT"; font.pixelSize: 9; font.weight: Font.Bold; color: Token.color_text_muted }
+                Text {
+                    text: Telemetry.flightTimeText
+                    font.features: { "tnum": 1 }; font.pixelSize: 12; font.weight: Font.Bold
+                    color: Token.color_ui_text
+                }
+            }
+        }
 
         MessagesIndicator { anchors.verticalCenter: parent.verticalCenter }
 
+        // Link endpoint quick chip (opens Connection dialog)
+        Rectangle {
+            objectName: "linkEndpointChip"
+            visible: !root.compactTop
+            anchors.verticalCenter: parent.verticalCenter
+            height: 28; width: Math.min(148, leRow.implicitWidth + 18); radius: 14
+            readonly property color dotCol: Link.status === "connected" ? Token.color_status_ok
+                                          : Link.status === "retrying" ? Token.color_status_danger
+                                          : Token.color_text_muted
+            color: leHover.hovered ? Token.color_ui_fillHover : Qt.alpha(dotCol, 0.14)
+            border.width: 1; border.color: Qt.alpha(dotCol, 0.42)
+            Row {
+                id: leRow; anchors.centerIn: parent; spacing: 6
+                Rectangle { width: 6; height: 6; radius: 3; color: parent.parent.dotCol; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    width: Math.min(implicitWidth, 114); elide: Text.ElideRight
+                    text: Link.target !== "" ? Link.target.replace("/dev/", "") : (Link.config.mode ? Link.config.mode.toUpperCase() : "Auto")
+                    font.pixelSize: 11; font.weight: Font.DemiBold; color: Token.color_ui_text
+                }
+            }
+            HoverHandler { id: leHover; cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.openLink() }
+        }
+
         Column {
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
+            spacing: 1
             Text {
                 text: "Firmware"
-                font.pixelSize: 11
-                color: Token.color_ui_textDim
+                font.pixelSize: 10
+                color: Token.color_text_muted
             }
             Text {
                 text: root.linked && Vehicle.firmware !== "" ? Vehicle.firmware : "—"
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
+                font.pixelSize: 12
+                font.weight: Font.Bold
                 color: Vehicle.firmware === "PX4" ? Token.color_accent_primary
                      : Vehicle.firmware === "ArduPilot" ? "#63E6E2" : Token.color_text_muted
             }
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.openParams() }
         }
 
         Rectangle {                                    // ARM state pill (click → CONNECTION)

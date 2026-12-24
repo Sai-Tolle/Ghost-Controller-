@@ -24,11 +24,11 @@ DEFAULT_HUD = "#FFFFFF"
 # Presets shown as swatches; any other valid colour is accepted as "custom".
 HUD_PRESETS = [
     {"name": "White", "color": "#FFFFFF"},
-    {"name": "Green", "color": "#32FF6A"},
-    {"name": "Yellow", "color": "#FFD60A"},
-    {"name": "Cyan", "color": "#5AF0FF"},
+    {"name": "Green", "color": "#30D158"},
+    {"name": "Blue", "color": "#0A84FF"},
     {"name": "Orange", "color": "#FF9F0A"},
-    {"name": "Magenta", "color": "#FF4FD8"},
+    {"name": "Red", "color": "#FF453A"},
+    {"name": "Lime", "color": "#C8FF00"},
     {"name": "Black", "color": "#000000"},
 ]
 

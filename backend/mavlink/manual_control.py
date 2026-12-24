@@ -257,9 +257,15 @@ class HardwareJoystickReader:
 
 
 class ManualControlSender:
-    """25 Hz MAVLink `MANUAL_CONTROL` transmitter (strictly opt-in)."""
+    """Permanently inert Zero-TX stub (`MANUAL_CONTROL` transmission removed).
 
-    TX_HZ = 25.0
+    All virtual on-screen and USB joystick `MANUAL_CONTROL` transmission was
+    removed to guarantee the GCS can never inject neutral or stray stick
+    commands that interfere with a physical RC transmitter (`COM_RC_IN_MODE=3`).
+    Physical sticks are monitored read-only via MAVLink `RC_CHANNELS`.
+    """
+
+    TX_HZ = 0.0
 
     def __init__(self, mav_conn: Any, tlog_recorder: Any = None) -> None:
         self._mav_conn = mav_conn
@@ -271,22 +277,19 @@ class ManualControlSender:
         self._z = 500
         self._r = 0
         self._buttons = 0
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
 
     @property
     def tx_enabled(self) -> bool:
-        with self._lock:
-            return self._tx_enabled
+        return False
 
     @property
     def axes(self) -> tuple[int, int, int, int, int]:
         with self._lock:
             return self._x, self._y, self._z, self._r, self._buttons
 
-    def set_tx_enabled(self, enabled: bool) -> None:
+    def set_tx_enabled(self, enabled: bool) -> None:  # noqa: ARG002 - intentionally locked False
         with self._lock:
-            self._tx_enabled = bool(enabled)
+            self._tx_enabled = False
 
     def set_axes(self, x: int, y: int, z: int, r: int, buttons: int = 0) -> None:
         with self._lock:
@@ -297,42 +300,11 @@ class ManualControlSender:
             self._buttons = int(buttons) & 0xFFFF
 
     def send_once(self) -> bool:
-        with self._lock:
-            if not self._tx_enabled:
-                return False
-            x, y, z, r, buttons = self._x, self._y, self._z, self._r, self._buttons
-        master = self._mav_conn.get_master() if self._mav_conn is not None else None
-        if master is None:
-            return False
-        target = int(getattr(master, "target_system", 1) or 1)
-        ok = bool(self._mav_conn.send_mavlink("manual_control_send", target, x, y, z, r, buttons))
-        if ok and self._tlog_recorder is not None:
-            try:
-                msg = master.mav.manual_control_encode(target, x, y, z, r, buttons)
-                self._tlog_recorder.record_raw_packet(msg.pack(master.mav))
-            except Exception:  # noqa: BLE001 - logging must never break manual control
-                pass
-        return ok
+        return False
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-
-        def _loop() -> None:
-            period = 1.0 / self.TX_HZ
-            while not self._stop.is_set():
-                t0 = time.monotonic()
-                if self.tx_enabled:
-                    self.send_once()
-                elapsed = time.monotonic() - t0
-                self._stop.wait(max(0.005, period - elapsed))
-
-        self._thread = threading.Thread(target=_loop, daemon=True, name="manual-control-tx")
-        self._thread.start()
+        return
 
     def stop(self) -> None:
-        self._stop.set()
-        self.set_tx_enabled(False)
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=0.5)
+        with self._lock:
+            self._tx_enabled = False

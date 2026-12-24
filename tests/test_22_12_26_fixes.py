@@ -107,7 +107,6 @@ def test_manual_control_safety_and_joystick() -> None:
     from mavlink.manual_control import ManualControlSender, map_sticks_to_mavlink
 
     sent: list[tuple] = []
-    recorded_raw: list[bytes] = []
 
     class _FakeMaster:
         target_system = 1
@@ -122,56 +121,51 @@ def test_manual_control_safety_and_joystick() -> None:
             sent.append((method, args))
             return True
 
-    class _FakeTlog:
-        def record_raw_packet(self, buf: bytes, **_kw):
-            recorded_raw.append(buf)
-
-    sender = ManualControlSender(_FakeConn(), tlog_recorder=_FakeTlog())
-    _check(sender.tx_enabled is False, "ManualControlSender defaults to TX OFF")
+    sender = ManualControlSender(_FakeConn())
+    _check(sender.tx_enabled is False, "ManualControlSender permanently defaults to Zero-TX OFF")
     sender.set_axes(200, -300, 750, 100)
-    _check(sender.send_once() is False and len(sent) == 0,
-           "ZERO MANUAL_CONTROL packets sent when tx_enabled is False")
-
     sender.set_tx_enabled(True)
-    _check(sender.send_once() is True and len(sent) == 1, "MANUAL_CONTROL sent when tx_enabled is True")
-    _check(sent[0] == ("manual_control_send", (1, 200, -300, 750, 100, 0)),
-           f"MANUAL_CONTROL payload matches: {sent[0]}")
-    _check(len(recorded_raw) == 1, "outbound MANUAL_CONTROL logged to tlog")
+    _check(sender.tx_enabled is False and sender.send_once() is False and len(sent) == 0,
+           "Zero-TX enforced: ZERO MANUAL_CONTROL packets ever sent even if set_tx_enabled(True) called")
 
-    sender.set_tx_enabled(False)
-    sender.send_once()
-    _check(len(sent) == 1, "no packets sent after disabling TX")
-
-    # Mode 2 vs Mode 1 stick mapping
+    # Mode 2 vs Mode 1 stick math helper sanity
     x2, y2, z2, r2 = map_sticks_to_mavlink(0.5, 1.0, -0.5, 0.25, stick_mode="mode2", deadzone=0.0)
     _check((x2, y2, z2, r2) == (250, -500, 1000, 500), f"Mode 2 stick mapping OK: {(x2, y2, z2, r2)}")
     x1, y1, z1, r1 = map_sticks_to_mavlink(0.5, 1.0, -0.5, 0.25, stick_mode="mode1", deadzone=0.0)
     _check((x1, y1, z1, r1) == (1000, -500, 625, 500), f"Mode 1 stick mapping OK: {(x1, y1, z1, r1)}")
 
-    # JoystickController QObject safety + takeManualControl
+    # Legacy JoystickController shim + RcMonitorController read-only safety
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PySide6.QtGui import QGuiApplication
     from app.bridge.joystick import JoystickController
+    from app.bridge.rc_monitor import RcMonitorController
+    from app.bridge.telemetry import TelemetryController
+    from app.bridge.params import ParamController
 
     _app = QGuiApplication.instance() or QGuiApplication([])
-    rt_modes: list[str] = []
-
-    class _FakeRuntime:
-        manual_control = sender
-
-        def set_mode(self, m: str) -> None:
-            rt_modes.append(m)
-
-    jc = JoystickController(_FakeRuntime())
-    _check(jc.txEnabled is False and jc.sourceMode == "off", "JoystickController boots safe (TX OFF)")
-    jc.setVirtualAxes(roll=0.5, pitch=-0.25, throttle=0.8, yaw=0.1)
-    _check((jc.x, jc.y, jc.z, jc.r) == (-250, 500, 800, 100),
-           f"virtual axes mapped: {(jc.x, jc.y, jc.z, jc.r)}")
-    _check(jc.txEnabled is False, "moving virtual stick without enabling TX keeps txEnabled=False")
+    jc = JoystickController(None)
+    jc.setTxEnabled(True)
     jc.takeManualControl("ALTCTL")
-    _check(jc.txEnabled is True and rt_modes == ["ALTCTL"],
-           f"takeManualControl enables TX and switches mode: tx={jc.txEnabled}, modes={rt_modes}")
+    _check(jc.txEnabled is False and jc.available is False, "JoystickController shim strictly blocks TX")
+
+    tm = TelemetryController()
+    par = ParamController(None)
+    par._params = {"1:COM_RC_IN_MODE": {"comp": 1, "name": "COM_RC_IN_MODE", "value": 3, "type": 6}}
+    rcm = RcMonitorController(telemetry=tm, params=par)
+    tm.ingest_frame({
+        "connected": True, "armed": False, "rssi": 94,
+        "rc_channels": {"chancount": 8, "chans": [1612, 1412, 1680, 1428, 1900, 1500, 1000, 1000], "rx_ok": True},
+    })
+    _check(rcm.txEnabled is False and rcm.rcConnected is True, "RcMonitor tracks live RC_CHANNELS with txEnabled=False")
+    _check((rcm.rollUs, rcm.pitchUs, rcm.throttleUs, rcm.yawUs) == (1612, 1412, 1680, 1428),
+           f"RcMonitor reads raw RC PWM µs: {(rcm.rollUs, rcm.pitchUs, rcm.throttleUs, rcm.yawUs)}")
+    _check(rcm.rcInMode == 3 and rcm.rcProtected is False, f"RcMonitor detects COM_RC_IN_MODE={rcm.rcInMode}")
+
+    meta_enum = par.describeParam("COM_RC_IN_MODE")
+    _check(meta_enum.get("found") and meta_enum.get("control") == "enum" and len(meta_enum.get("options", [])) >= 4,
+           "ParamController.describeParam exposes all COM_RC_IN_MODE options & descriptions")
     jc.shutdown()
+    rcm.shutdown()
 
 
 def test_ekf_rejection_divergence_alerts_and_rtl() -> None:
@@ -323,12 +317,12 @@ def test_qml_divergence_and_virtual_stick() -> None:
     from app.bridge.battery import BatteryController
     from app.bridge.camera import CameraController
     from app.bridge.datalake import DataLakeController
-    from app.bridge.joystick import JoystickController
     from app.bridge.link import LinkController
     from app.bridge.mapbridge import MapController
     from app.bridge.mission import MissionController
     from app.bridge.params import ParamController
     from app.bridge.radiosystems import RadioSystems
+    from app.bridge.rc_monitor import RcMonitorController
     from app.bridge.telemetry import TelemetryController, derive_alerts
     from app.bridge.theme import ThemeController
     from app.bridge.touch import TouchController
@@ -362,12 +356,14 @@ def test_qml_divergence_and_virtual_stick() -> None:
     ctx = engine.rootContext()
     vid = VideoController(data_lake=lake)
     lnk = LinkController(None)
-    jc = JoystickController(None)
+    veh = VehicleController(None)
+    par = ParamController(None)
+    rcm = RcMonitorController(telemetry=tm, params=par, vehicle=veh)
     refs = {
-        "veh": VehicleController(None), "bat": BatteryController(), "mp": MapController(),
-        "mis": MissionController(), "rad": RadioSystems(vid, lnk), "par": ParamController(None),
+        "veh": veh, "bat": BatteryController(), "mp": MapController(),
+        "mis": MissionController(), "rad": RadioSystems(vid, lnk), "par": par,
         "cam": CameraController(None), "thm": ThemeController(tok, app), "tch": TouchController(app),
-        "jc": jc,
+        "rcm": rcm,
     }
     ctx.setContextProperty("AppInfo", {"version": "test", "build": "test", "headless": True})
     ctx.setContextProperty("Telemetry", tm)
@@ -381,7 +377,7 @@ def test_qml_divergence_and_virtual_stick() -> None:
     ctx.setContextProperty("Radios", refs["rad"])
     ctx.setContextProperty("Params", refs["par"])
     ctx.setContextProperty("Camera", refs["cam"])
-    ctx.setContextProperty("Joystick", jc)
+    ctx.setContextProperty("RcMonitor", rcm)
     ctx.setContextProperty("Token", tok)
     ctx.setContextProperty("Theme", refs["thm"])
     ctx.setContextProperty("Touch", refs["tch"])
@@ -438,13 +434,13 @@ def test_qml_divergence_and_virtual_stick() -> None:
     _check(tm.activeAlertCount == 2 and len(tm.messageHistory) == 2,
            "clearHistory preserves still-active errors")
 
-    stick_btn = root.findChild(QObject, "manualStickToggleBtn")
-    _check(stick_btn is not None, "FlightView renders Manual Stick toggle button")
-    jc.setPanelOpen(True)
+    rc_btn = root.findChild(QObject, "rcMonitorToggleBtn")
+    _check(rc_btn is not None, "FlightView LeftActionRail renders read-only RC Monitor toggle button")
+    rcm.setPanelOpen(True)
     app.processEvents()
-    stick_overlay = root.findChild(QObject, "virtualStickOverlay")
-    _check(stick_overlay is not None and stick_overlay.property("visible") is True,
-           "VirtualStickOverlay opens cleanly when toggled")
+    rc_panel = root.findChild(QObject, "rcMonitorPanel")
+    _check(rc_panel is not None and rc_panel.property("visible") is True,
+           "RcMonitorPanel opens cleanly when toggled (no VirtualStick TX)")
 
     root.setProperty("viewMode", "map")
     app.processEvents()
@@ -453,7 +449,7 @@ def test_qml_divergence_and_virtual_stick() -> None:
            "MapView displays rawGpsMarker when EKF diverges from Raw GPS")
 
     refs["mp"]._osm._pool.shutdown(wait=True, cancel_futures=True)
-    jc.shutdown()
+    rcm.shutdown()
     if hasattr(vid, "stop"):
         vid.stop()
     del engine

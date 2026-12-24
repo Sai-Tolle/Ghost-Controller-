@@ -65,6 +65,7 @@ _FRAME_DEFAULTS: dict = {
     "local_y": None,         # LOCAL_POSITION_NED.y (E, m)
     "local_z": None,         # LOCAL_POSITION_NED.z (D, m)
     "local_pos_ok": False,
+    "rc_channels": {},       # Read-only RC_CHANNELS telemetry {chancount, chans, rssi, rx_ok}
 }
 
 
@@ -144,6 +145,8 @@ class TelemetryController(QObject):
         self._history: list[dict] = []
         self._active_alert_keys: set[str] = set()
         self._history_seq = 0
+        self._arm_started_at: float | None = None
+        self._flight_elapsed_s: int = 0
         self._pending_lock = threading.Lock()
         self._pending_events: list[tuple] = []
         self._track: list[list[float]] = []
@@ -227,6 +230,34 @@ class TelemetryController(QObject):
         rt = getattr(self._external, "_runtime", None) if self._external is not None else None
         rec = getattr(rt, "tlog_recorder", None) if rt is not None else None
         return (rec.current_log_path or "") if rec is not None else ""
+
+    @Property(str, notify=telemetryChanged)
+    def flightTimeText(self) -> str:
+        secs = max(0, int(self._flight_elapsed_s))
+        mins, rem = divmod(secs, 60)
+        return f"{mins:02d}:{rem:02d}"
+
+    @Property("QVariantMap", notify=telemetryChanged)
+    def rcChannels(self) -> dict:
+        rc = self._frame.get("rc_channels")
+        return dict(rc) if isinstance(rc, dict) else {}
+
+    def _sync_flight_timer(self, frame: dict) -> None:
+        if not frame.get("connected"):
+            self._arm_started_at = None
+            self._flight_elapsed_s = 0
+            return
+        if frame.get("armed"):
+            now = time.monotonic()
+            if self._arm_started_at is None:
+                self._arm_started_at = now
+                self._flight_elapsed_s = 0
+            else:
+                self._flight_elapsed_s = int(now - self._arm_started_at)
+        else:
+            if self._arm_started_at is not None:
+                self._flight_elapsed_s = int(time.monotonic() - self._arm_started_at)
+                self._arm_started_at = None
 
     @Property("QVariantMap", notify=telemetryChanged)
     def lastKnownLocation(self) -> dict:
@@ -489,6 +520,7 @@ class TelemetryController(QObject):
 
     def ingest_frame(self, frame: dict) -> None:
         self._frame = _normalize(frame)
+        self._sync_flight_timer(self._frame)
         self._sync_backend_alerts()
         self._append_track(self._frame)
         self._append_local_track(self._frame)
@@ -509,6 +541,7 @@ class TelemetryController(QObject):
         self._frame = _normalize(frame)
         if self._battery is not None:
             self._frame = self._battery.apply_to_frame(self._frame)
+        self._sync_flight_timer(self._frame)
         self._sync_backend_alerts()
         self._append_track(self._frame)
         self._append_local_track(self._frame)

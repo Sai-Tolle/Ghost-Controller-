@@ -422,7 +422,7 @@ class MAVLinkConnection:
                 (mavutil.mavlink.MAVLINK_MSG_ID_OPTICAL_FLOW, 2),
                 (mavutil.mavlink.MAVLINK_MSG_ID_ESTIMATOR_STATUS, 2),
                 (mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 2),
-                (mavutil.mavlink.MAVLINK_MSG_ID_RC_CHANNELS, 2),
+                (mavutil.mavlink.MAVLINK_MSG_ID_RC_CHANNELS, 8),
                 (mavutil.mavlink.MAVLINK_MSG_ID_RADIO_STATUS, 1),
                 (mavutil.mavlink.MAVLINK_MSG_ID_STATUSTEXT, 1),
             )

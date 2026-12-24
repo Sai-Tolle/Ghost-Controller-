@@ -151,6 +151,7 @@ class BackendRuntimeSource:
         lpos = data.get("local_position") or {}
         est = data.get("estimator") or {}
         nav = data.get("nav") or {}
+        rc = data.get("rc_channels") or {}
 
         yaw_deg = (math.degrees(att.get("yaw", 0.0)) % 360.0) if att else 0.0
         cog = gps.get("cog")
@@ -207,10 +208,11 @@ class BackendRuntimeSource:
             "local_y": lpos.get("y"),
             "local_z": lpos.get("z"),
             "local_pos_ok": bool(nav.get("local_pos_ok", False)),
+            "rc_channels": rc,
             "extra": {
                 "battery": bat, "gps_raw": gps, "signal": sig, "velocity": vel,
                 "optical_flow": flow, "rangefinder": rf,
-                "local_position": lpos, "estimator": est, "nav": nav,
+                "local_position": lpos, "estimator": est, "nav": nav, "rc_channels": rc,
             },
         }
 
