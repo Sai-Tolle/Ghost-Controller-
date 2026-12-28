@@ -46,6 +46,11 @@ _FRAME_DEFAULTS: dict = {
     "ready": False,
     "health_reason": "INIT",
     "health_message": "",
+    "prearm_ok": None,
+    "rangefinder_health_ok": None,
+    "battery_health_ok": None,
+    "failsafe_active": None,
+    "system_status": "",
     # raw sub-dicts for panels (velocity.source drives the SPEED "EKF" note).
     # Missing from the defaults, _normalize() dropped it and the note never showed.
     "extra": {},
@@ -428,10 +433,22 @@ class TelemetryController(QObject):
         ekf_fused = f.get("ekf_gps_fused")
         diff_m = f.get("ekf_gps_diff_m")
         rf_ok = bool(f.get("rangefinder_ok", False))
+        rf_h_ok = f.get("rangefinder_health_ok")
+        prearm_ok = f.get("prearm_ok")
+        batt_h_ok = f.get("battery_health_ok")
+        failsafe_active = f.get("failsafe_active")
+        sys_status = str(f.get("system_status") or "").upper()
         armed = bool(f.get("armed", False))
         gps_fix = int(f.get("gps_fix") or 0)
         pct = float(f.get("battery_pct", -1.0) if f.get("battery_pct") is not None else -1.0)
+        batt_v = float(f.get("battery_v", 0.0) if f.get("battery_v") is not None else 0.0)
         crit = float(f.get("battery_crit", 15.0) if f.get("battery_crit") is not None else 15.0)
+        warn = float(f.get("battery_warn", 30.0) if f.get("battery_warn") is not None else 30.0)
+
+        rng_healthy = rf_ok or (rf_h_ok is True)
+        batt_crit_ok = (pct >= crit) or (pct < 0 and (batt_v >= 6.0 or batt_h_ok is True))
+        batt_warn_ok = (pct >= warn) or (pct < 0 and (batt_v >= 6.0 or batt_h_ok is True))
+
         kept = []
         for a in self._backend_alerts:
             t = a.get("text", "")
@@ -442,9 +459,22 @@ class TelemetryController(QObject):
                 continue
             if (not armed or rf_ok) and t.startswith("LiDAR out of range"):
                 continue
+            if rng_healthy and any(k in tl for k in ("distance sensor", "rangefinder", "lidar", "rngfnd")):
+                continue
             if (pct < 0 or pct >= crit) and t.startswith("LOW BATTERY ("):
                 continue
-            if armed and "preflight fail" in tl:
+            if batt_crit_ok and any(k in tl for k in ("critical battery", "battery failsafe", "no battery", "battery emergency")):
+                continue
+            if batt_warn_ok and any(k in tl for k in ("battery", "low voltage", "power module")):
+                continue
+            if (armed or prearm_ok is True) and ("preflight fail" in tl or "prearm" in tl):
+                continue
+            if (
+                failsafe_active is False
+                and sys_status not in ("CRITICAL", "EMERGENCY")
+                and batt_crit_ok
+                and "failsafe" in tl
+            ):
                 continue
             if armed and t.startswith("AUTO DISARMED"):
                 continue

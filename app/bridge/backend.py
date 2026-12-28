@@ -108,6 +108,7 @@ class BackendRuntimeSource:
         self._mode = "UNKNOWN"
         # Latest health snapshot (from health events, mirroring web useHealthStore)
         self._health: dict = {"ready": False, "reason": "INIT", "message": "Initializing..."}
+        self._worker_health: dict = {}
 
     def on_backend_event(self, event: dict) -> None:
         """Called (main thread) for each backend event; health is tracked here."""
@@ -119,6 +120,8 @@ class BackendRuntimeSource:
                     "reason": str(data.get("reason", self._health.get("reason", "INIT"))),
                     "message": str(data.get("last_message", data.get("message", ""))),
                 }
+            elif "sensors" in data or "nav_sensors" in data or "system_status" in data:
+                self._worker_health = dict(data)
 
     def poll(self) -> dict | None:
         # Drain the queue; keep only the newest event (10 Hz publish rate,
@@ -155,6 +158,15 @@ class BackendRuntimeSource:
         est = data.get("estimator") or {}
         nav = data.get("nav") or {}
         rc = data.get("rc_channels") or {}
+        sys_h = data.get("sys_health") or {}
+        wh = self._worker_health
+        wh_nav = wh.get("nav_sensors") or {}
+        prearm_ok = sys_h.get("prearm_ok")
+        if prearm_ok is None and "prearm" in wh_nav:
+            prearm_ok = bool(wh_nav["prearm"])
+        rf_h_ok = sys_h.get("rangefinder_health_ok")
+        if rf_h_ok is None and "rangefinder" in wh_nav:
+            rf_h_ok = bool(wh_nav["rangefinder"])
 
         yaw_deg = (math.degrees(att.get("yaw", 0.0)) % 360.0) if att else 0.0
         cog = gps.get("cog")
@@ -203,6 +215,11 @@ class BackendRuntimeSource:
             "ready": bool(self._health.get("ready", False)),
             "health_reason": self._health.get("reason", "INIT"),
             "health_message": self._health.get("message", ""),
+            "prearm_ok": prearm_ok,
+            "rangefinder_health_ok": rf_h_ok,
+            "battery_health_ok": sys_h.get("battery_health_ok"),
+            "failsafe_active": bool(wh.get("failsafe")) if wh else None,
+            "system_status": str(wh.get("system_status", "")) if wh else "",
             "nav_source": str(nav.get("source") or ("GPS" if int(gps.get("fix_type", 0) or 0) >= 3 else "NONE")),
             "flow_quality": int(flow["quality"]) if flow.get("quality") is not None else -1,
             "flow_x": flow.get("flow_x"),

@@ -105,6 +105,23 @@ def test_alert_clear_and_resolution_lifecycle() -> None:
         f"Actually resolved alert marked FIXED: {h_ekf}",
     )
 
+    # 6. Plugging in battery clears LOW BATTERY + STATUSTEXT battery/failsafe/preflight alerts
+    tm.ingest_frame(dict(healthy, battery_pct=0.0, battery_v=4.8, failsafe_active=True, system_status="CRITICAL", prearm_ok=False))
+    tm.pushBackendAlert("danger", "LOW BATTERY (0%)")
+    tm.pushBackendAlert("warning", "Failsafe enabled: no battery")
+    tm.pushBackendAlert("warning", "Preflight Fail: Battery 1 unhealthy")
+    _check(tm.activeAlertCount >= 3, f"Battery/failsafe/preflight alerts active before battery plugged: {tm.alerts}")
+    tm.ingest_frame(dict(healthy, battery_pct=88.0, battery_v=16.4, failsafe_active=False, system_status="STANDBY", prearm_ok=True))
+    _check(tm.activeAlertCount == 0, f"All battery/failsafe/preflight alerts clear when battery plugged: {tm.alerts}")
+
+    # 7. Connecting distance sensor clears distance-sensor/rangefinder STATUSTEXT alerts even while disarmed
+    tm.ingest_frame(dict(healthy, rangefinder_m=None, rangefinder_ok=False, rangefinder_health_ok=False))
+    tm.pushBackendAlert("warning", "Distance sensor 0 missing")
+    tm.pushBackendAlert("warning", "Preflight Fail: Distance sensor 0 unhealthy")
+    _check(tm.activeAlertCount == 2, f"Distance sensor alerts active while disconnected: {tm.alerts}")
+    tm.ingest_frame(dict(healthy, rangefinder_m=1.25, rangefinder_ok=True, rangefinder_health_ok=True))
+    _check(tm.activeAlertCount == 0, f"Distance sensor alerts clear when sensor connected: {tm.alerts}")
+
 
 def test_messages_indicator_qml_labels() -> None:
     from PySide6.QtCore import QUrl

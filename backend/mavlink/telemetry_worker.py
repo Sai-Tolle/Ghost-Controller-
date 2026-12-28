@@ -127,7 +127,7 @@ def telemetry_worker(
         "battery": None, "heartbeat": None,
         "gps_raw": None, "signal": None, "velocity": None, "vfr_hud": None,
         "optical_flow": None, "rangefinder": None, "local_position": None,
-        "estimator": None, "nav": None,
+        "estimator": None, "nav": None, "sys_health": None,
     }
     stamps: dict[str, float] = {}   # monotonic time of last update per key
     ekf_velocity_ts = 0.0
@@ -340,25 +340,35 @@ def telemetry_worker(
             previous = state["battery"] or {}
             voltage = (msg.voltage_battery / 1000.0
                        if 0 < msg.voltage_battery < UINT16_MAX else previous.get("voltage", 0))
-            remaining = (msg.battery_remaining
-                         if 0 <= msg.battery_remaining <= 100 else previous.get("remaining"))
+            raw_rem = getattr(msg, "battery_remaining", -1)
+            remaining = raw_rem if 0 <= raw_rem <= 100 else (None if raw_rem < 0 else previous.get("remaining_vehicle"))
             state["battery"] = {
                 "voltage": voltage,
                 "remaining": battery_policy.remaining(remaining, voltage),
                 "remaining_vehicle": remaining,
             }
+            s_present = int(getattr(msg, "onboard_control_sensors_present", 0) or 0)
+            s_enabled = int(getattr(msg, "onboard_control_sensors_enabled", 0) or 0)
+            s_health = int(getattr(msg, "onboard_control_sensors_health", 0) or 0)
+            s_active = (s_present & s_enabled) if (s_present and s_enabled) else (s_enabled or s_present)
+            state["sys_health"] = {
+                "prearm_ok": bool(s_health & 268435456) if (s_active & 268435456) else None,
+                "rangefinder_health_ok": bool(s_health & 256) if (s_active & 256) else None,
+                "battery_health_ok": bool(s_health & 33554432) if (s_active & 33554432) else None,
+            }
 
         elif msg_type == "BATTERY_STATUS":
-            previous = state["battery"] or {}
-            voltage = pack_voltage_v(msg)
-            remaining = (msg.battery_remaining
-                         if 0 <= msg.battery_remaining <= 100 else previous.get("remaining"))
-            pack_v = voltage if voltage is not None else previous.get("voltage", 0)
-            state["battery"] = {
-                "voltage": pack_v,
-                "remaining": battery_policy.remaining(remaining, pack_v),
-                "remaining_vehicle": remaining,
-            }
+            if int(getattr(msg, "id", 0) or 0) in (0, 255):
+                previous = state["battery"] or {}
+                voltage = pack_voltage_v(msg)
+                raw_rem = getattr(msg, "battery_remaining", -1)
+                remaining = raw_rem if 0 <= raw_rem <= 100 else previous.get("remaining_vehicle")
+                pack_v = voltage if voltage is not None else previous.get("voltage", 0)
+                state["battery"] = {
+                    "voltage": pack_v,
+                    "remaining": battery_policy.remaining(remaining, pack_v),
+                    "remaining_vehicle": remaining,
+                }
 
         elif msg_type == "HEARTBEAT":
             last_heartbeat_time = mono
@@ -411,8 +421,13 @@ def telemetry_worker(
                     "data": {"ready": False, "reason": "KILL",
                              "last_message": f"⚠ {text}", "ts": time.time()},
                 })
-            elif severity <= 2 or (severity <= 4 and any(k in upper for k in ("FAILSAFE", "CRASH"))) \
-                    or (severity <= 3 and "MOTOR" in upper):
+            elif severity <= 2 or (
+                severity <= 4
+                and (
+                    ("CRASH" in upper)
+                    or ("FAILSAFE" in upper and not any(w in upper for w in ("DISABLED", "CLEARED", "OFF", "RECOVERED", "NORMAL")))
+                )
+            ) or (severity <= 3 and "MOTOR" in upper):
                 print(f"STATUSTEXT [{severity}]: {text}")
                 event_bus.publish_sync({
                     "type": "alert", "timestamp": time.time(),
