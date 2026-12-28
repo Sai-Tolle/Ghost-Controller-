@@ -192,17 +192,12 @@ Item {
                         }
                         Text {
                             id: activeTxt
-                            width: parent.width - 42
+                            width: parent.width - 16
                             anchors.verticalCenter: parent.verticalCenter
                             wrapMode: Text.WordWrap
                             text: modelData.text || ""
                             font.pixelSize: 12; font.weight: Font.Medium
                             color: Token.color_ui_text
-                        }
-                        TextButton {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 20; height: 20; label: "×"
-                            onClicked: if (modelData.id !== undefined) Telemetry.retireAlert(modelData.id)
                         }
                     }
                 }

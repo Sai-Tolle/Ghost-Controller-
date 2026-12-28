@@ -429,12 +429,13 @@ class TelemetryController(QObject):
         diff_m = f.get("ekf_gps_diff_m")
         rf_ok = bool(f.get("rangefinder_ok", False))
         armed = bool(f.get("armed", False))
+        gps_fix = int(f.get("gps_fix") or 0)
         pct = float(f.get("battery_pct", -1.0) if f.get("battery_pct") is not None else -1.0)
         crit = float(f.get("battery_crit", 15.0) if f.get("battery_crit") is not None else 15.0)
-        ready = bool(f.get("ready", False))
         kept = []
         for a in self._backend_alerts:
             t = a.get("text", "")
+            tl = t.lower()
             if ekf_fused is True and t.startswith("EKF2 rejected GPS"):
                 continue
             if diff_m is not None and float(diff_m) < 15.0 and t.startswith("EKF vs Raw GPS diverged"):
@@ -443,7 +444,11 @@ class TelemetryController(QObject):
                 continue
             if (pct < 0 or pct >= crit) and t.startswith("LOW BATTERY ("):
                 continue
-            if ready and t.startswith(("Preflight Fail", "PREFLIGHT FAIL")):
+            if armed and "preflight fail" in tl:
+                continue
+            if armed and t.startswith("AUTO DISARMED"):
+                continue
+            if (not armed or gps_fix >= 3) and t.startswith(("GPS lost in ", "Auto Hold fallback failed")):
                 continue
             kept.append(a)
         self._backend_alerts = kept

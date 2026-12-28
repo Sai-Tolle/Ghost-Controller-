@@ -129,6 +129,19 @@ def test_messages_indicator_qml_labels() -> None:
     _check(root is not None, "MessagesIndicator instantiated")
 
     tm.ingest_frame({"connected": True, "gps_fix": 0, "nav_source": "NONE", "battery_pct": 80.0})
+    app.processEvents()
+
+    # Verify Current Errors rows have no manual clear ("×") button so unresolved faults stay visible
+    from PySide6.QtCore import QObject
+
+    cur_list = root.findChild(QObject, "currentErrorsList")
+    _check(cur_list is not None, "currentErrorsList found in MessagesIndicator.qml")
+    clear_btns = [
+        c for c in root.findChildren(QObject)
+        if c.property("label") == "×"
+    ]
+    _check(len(clear_btns) == 0, f"Current Errors has no manual clear (×) buttons: {clear_btns}")
+
     tm.retireAlert("gps-nofix")
     app.processEvents()
 
