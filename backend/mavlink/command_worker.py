@@ -70,6 +70,7 @@ def command_worker(cmd_queue, command_handler, event_bus, mission_uploader, miss
         # KILL is normally handled out-of-band by BackendRuntime.kill(); kept
         # here for callers that still enqueue it (e.g. the web REST layer).
         "KILL": lambda d: command_handler.kill_switch(),
+        "REBOOT": lambda d: command_handler.reboot(),
     }
 
     while True:

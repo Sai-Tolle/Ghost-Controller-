@@ -25,6 +25,7 @@ FocusScope {
     property string editError: ""
     property string toast: ""
     property bool toastOk: true
+    property bool rebootPendingFeedback: false
 
     function ensureLoaded() { if (linked) Params.ensureLoaded() }
     function say(text, ok) { toast = text; toastOk = ok !== false; toastTimer.restart() }
@@ -90,8 +91,22 @@ FocusScope {
         function onWriteChanged() {
             root.refreshSelectedMeta()
             if (!Params.writing && Params.writeTotal > 0)
-                root.say(Params.writeOk + " of " + Params.writeTotal + " written and confirmed by the vehicle",
+                root.say(Params.writeOk + " of " + Params.writeTotal + " written and confirmed by the vehicle"
+                         + (Params.rebootRecommended ? " — reboot recommended" : ""),
                          Params.writeOk === Params.writeTotal)
+        }
+    }
+
+    Connections {
+        target: Vehicle
+        function onLastActionResultChanged() {
+            if (!root.rebootPendingFeedback) return
+            var act = Vehicle.lastActionResult
+            if (!act || act.command !== "REBOOT") return
+            root.rebootPendingFeedback = false
+            var res = act.result || ({})
+            if (res.error) root.say("⚠ " + res.error, false)
+            else root.say(res.status || "Vehicle rebooting — waiting for reconnect", true)
         }
     }
 
@@ -784,16 +799,20 @@ FocusScope {
 
         Column {
             anchors.left: parent.left; anchors.leftMargin: root.compact ? 12 : 18
+            anchors.right: footerActions.left; anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
+                width: parent.width; elide: Text.ElideRight
                 text: Params.writing ? "Writing " + Params.writeDone + " / " + Params.writeTotal
                     : Params.pendingCount > 0 ? Params.pendingCount + " staged edit" + (Params.pendingCount > 1 ? "s" : "")
+                    : Params.rebootRecommended ? "Reboot recommended to apply written parameters"
                     : "No pending changes"
                 font.pixelSize: 12; font.weight: Font.DemiBold
-                color: Params.pendingCount > 0 || Params.writing ? Token.color_status_warn : Token.color_ui_textDim
+                color: Params.pendingCount > 0 || Params.writing || Params.rebootRecommended ? Token.color_status_warn : Token.color_ui_textDim
             }
             Text {
+                width: parent.width; elide: Text.ElideRight
                 text: root.toast !== "" ? root.toast
                     : root.armed && Params.pendingCount > 0 ? "Vehicle is armed — writing is blocked until it is disarmed"
                     : Params.errorCount > 0 ? Params.errorCount + " edit(s) were not accepted — see row status"
@@ -806,6 +825,7 @@ FocusScope {
             }
         }
         Row {
+            id: footerActions
             anchors.right: parent.right; anchors.rightMargin: root.compact ? 12 : 18
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
@@ -818,7 +838,67 @@ FocusScope {
                 enabled: Params.pendingCount > 0 && !Params.writing && root.linked && !root.armed
                 onClicked: Params.writeAll()
             }
+            TextButton {
+                objectName: "paramsRebootBtn"
+                icon: "power"
+                label: root.compact ? "Reboot" : "Reboot Vehicle"
+                tone: "danger"
+                enabled: root.linked && !root.armed && !Params.writing && Vehicle.commandable
+                onClicked: rebootConfirm.open()
+            }
             TextButton { objectName: "paramsCloseBtn"; label: "Close"; onClicked: root.closeRequested() }
+        }
+    }
+
+    // ---- reboot confirmation ----------------------------------------------------------------------------------------
+    Popup {
+        id: rebootConfirm
+        objectName: "paramsRebootConfirmPopup"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        padding: 18
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.45) }
+        background: Rectangle {
+            radius: Token.dimension_radius_xl
+            color: Token.color_ui_glassStrong
+            border.width: 1; border.color: Token.color_ui_line
+            SoftShadow { visible: true }
+        }
+        contentItem: Column {
+            width: 340
+            spacing: 14
+            Row {
+                spacing: 8
+                Icon { name: "power"; size: 16; color: Token.color_status_danger; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: "Reboot Vehicle Autopilot?"; color: Token.color_ui_text; font.pixelSize: 14; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                text: Params.pendingCount > 0
+                    ? ("You have " + Params.pendingCount + " staged parameter edit(s) not yet written to the vehicle.\n\nRebooting now will leave unwritten staged changes unapplied and briefly drop the telemetry link.")
+                    : "The flight controller will restart and parameters will reload automatically once the telemetry link reconnects."
+                color: Params.pendingCount > 0 ? Token.color_status_warn : Token.color_ui_textDim
+                font.pixelSize: 12
+            }
+            Row {
+                spacing: 8
+                anchors.right: parent.right
+                TextButton { objectName: "paramsRebootCancelBtn"; label: "Cancel"; onClicked: rebootConfirm.close() }
+                TextButton {
+                    objectName: "paramsRebootConfirmBtn"
+                    label: "Reboot Vehicle"
+                    tone: "danger"
+                    enabled: root.linked && !root.armed && !Params.writing && Vehicle.commandable
+                    onClicked: {
+                        rebootConfirm.close()
+                        root.rebootPendingFeedback = true
+                        Vehicle.reboot()
+                        root.say("Sending reboot command…", true)
+                    }
+                }
+            }
         }
     }
 

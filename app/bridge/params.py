@@ -126,6 +126,7 @@ class ParamController(QObject):
     viewChanged = Signal()
     pendingChanged = Signal()
     writeChanged = Signal()
+    rebootRecommendedChanged = Signal()
 
     def __init__(self, runtime) -> None:
         super().__init__()
@@ -148,6 +149,7 @@ class ParamController(QObject):
         self._write_done = 0
         self._write_total = 0
         self._write_ok = 0
+        self._reboot_recommended = False
         self._results: list[tuple[str, dict]] = []
         self._results_lock = threading.Lock()
         self._timer = QTimer(self)
@@ -310,6 +312,9 @@ class ParamController(QObject):
         state = (snap["state"], snap["message"], snap["received"], snap["total"])
         if state != (self._state, self._message, self._received, self._total):
             self._state, self._message, self._received, self._total = state
+            if self._state == "idle" and self._reboot_recommended:
+                self._reboot_recommended = False
+                self.rebootRecommendedChanged.emit()
             self.stateChanged.emit()
 
     # ---- properties ----------------------------------------------------------------
@@ -394,6 +399,10 @@ class ParamController(QObject):
     def writeOk(self) -> int:
         return self._write_ok
 
+    @Property(bool, notify=rebootRecommendedChanged)
+    def rebootRecommended(self) -> bool:
+        return self._reboot_recommended
+
     # ---- view slots ----------------------------------------------------------------
 
     @Slot(str)
@@ -472,6 +481,9 @@ class ParamController(QObject):
     def refresh(self) -> None:
         if self._mgr is None or self._writing:
             return
+        if self._reboot_recommended:
+            self._reboot_recommended = False
+            self.rebootRecommendedChanged.emit()
         self._mgr.request_all()
         self._poll()
 
@@ -611,6 +623,13 @@ class ParamController(QObject):
             self._write_done += 1
             if res.get("ok"):
                 self._write_ok += 1
+                p = self._params.get(name)
+                if p is not None and self._P is not None:
+                    pname = str(p.get("name") or name)
+                    ptype_lbl = self._P.type_label(p["type"])
+                    is_int = self._P.is_integer_type(p["type"])
+                    if _get_param_meta(pname, ptype_lbl, is_int).get("reboot"):
+                        self._reboot_recommended = True
                 self._pending.pop(name, None)
                 self._errors.pop(name, None)
             else:
@@ -622,6 +641,8 @@ class ParamController(QObject):
             self.viewChanged.emit()
         self.pendingChanged.emit()
         self.writeChanged.emit()
+        if self._reboot_recommended:
+            self.rebootRecommendedChanged.emit()
 
     # ---- files -----------------------------------------------------------------------
 

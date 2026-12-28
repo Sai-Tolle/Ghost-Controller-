@@ -432,3 +432,6 @@ class BackendRuntime:
 
     def nudge(self, forward_m: float, right_m: float, up_m: float) -> None:
         self.submit("NUDGE", {"forward": float(forward_m), "right": float(right_m), "up": float(up_m)})
+
+    def reboot(self) -> None:
+        self.submit("REBOOT")

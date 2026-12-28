@@ -157,11 +157,13 @@ class TelemetryController(QObject):
         self._external = None  # M2: BackendRuntimeSource / SimulatedSource
         self._battery = None   # BatteryController (operator battery profile)
         self._lake = data_lake  # M3: DataLakeController (producer-side feed)
-        self._backend_alerts: list[dict] = []  # {level, text, expires_at}
+        self._backend_alerts: list[dict] = []  # {id, level, text, expires_at}
+        self._backend_alert_seq = 0
         # Click-dismissed derived alerts: id → muted-until (monotonic).
-        # Backend one-shot alerts are removed outright instead.
         self._muted: dict[str, float] = {}
         self._MUTE_TTL = 60.0
+        self._dismissed_keys: set[str] = set()
+        self._expired_keys: set[str] = set()
         self._timer = QTimer(self)
         self._timer.setInterval(100)  # 10 Hz — matches backend telemetry cadence
         self._timer.timeout.connect(self._tick)
@@ -352,22 +354,25 @@ class TelemetryController(QObject):
         self._history = [entry] + self._history[: self.MAX_HISTORY - 1]
         self.historyChanged.emit()
 
-    def _push_backend_alert(self, level: str, message: str, ttl_s: float = 10.0) -> int:
-        alert_id = int(time.monotonic() * 1000) & 0x7FFFFFFF
-        if threading.current_thread() is not self._owner_thread:
-            with self._pending_lock:
-                self._pending_events.append(("alert", alert_id, level, str(message), float(ttl_s)))
-            return alert_id
-        self._apply_backend_alert(alert_id, level, message, ttl_s)
+    def _push_backend_alert(self, level: str, message: str, ttl_s: float | None = None) -> int:
+        ttl = float(ttl_s) if ttl_s is not None else None
+        with self._pending_lock:
+            self._backend_alert_seq += 1
+            alert_id = self._backend_alert_seq
+            if threading.current_thread() is not self._owner_thread:
+                self._pending_events.append(("alert", alert_id, level, str(message), ttl))
+                return alert_id
+        self._apply_backend_alert(alert_id, level, message, ttl)
         return alert_id
 
-    def _apply_backend_alert(self, alert_id: int, level: str, message: str, ttl_s: float = 10.0) -> None:
+    def _apply_backend_alert(self, alert_id: int, level: str, message: str, ttl_s: float | None = None) -> None:
         # Avoid stacking identical active backend alerts
         text = str(message)
         lvl = "danger" if str(level).lower() in ("danger", "critical", "error") else "warn"
+        expires_at = (time.monotonic() + ttl_s) if ttl_s is not None else None
         for existing in self._backend_alerts:
             if existing["text"] == text:
-                existing["expires_at"] = time.monotonic() + ttl_s
+                existing["expires_at"] = expires_at
                 existing["level"] = lvl
                 self._sync_backend_alerts()
                 return
@@ -375,7 +380,7 @@ class TelemetryController(QObject):
             "id": alert_id,
             "level": lvl,
             "text": text,
-            "expires_at": time.monotonic() + ttl_s,
+            "expires_at": expires_at,
         })
         self._sync_backend_alerts()
 
@@ -393,6 +398,8 @@ class TelemetryController(QObject):
                 self._apply_command(cmd, res)
 
     def retireBackendAlert(self, alert_id: int) -> None:
+        if any(a["id"] == alert_id for a in self._backend_alerts):
+            self._dismissed_keys.add(str(alert_id))
         self._backend_alerts = [a for a in self._backend_alerts if a["id"] != alert_id]
         self._sync_backend_alerts()
 
@@ -409,6 +416,7 @@ class TelemetryController(QObject):
             return
         key = str(alert_id)
         if key and key not in ("None", "undefined"):
+            self._dismissed_keys.add(key)
             self._muted[key] = time.monotonic() + self._MUTE_TTL
             self._sync_backend_alerts()
 
@@ -421,21 +429,43 @@ class TelemetryController(QObject):
         diff_m = f.get("ekf_gps_diff_m")
         rf_ok = bool(f.get("rangefinder_ok", False))
         armed = bool(f.get("armed", False))
+        pct = float(f.get("battery_pct", -1.0) if f.get("battery_pct") is not None else -1.0)
+        crit = float(f.get("battery_crit", 15.0) if f.get("battery_crit") is not None else 15.0)
+        ready = bool(f.get("ready", False))
         kept = []
         for a in self._backend_alerts:
             t = a.get("text", "")
             if ekf_fused is True and t.startswith("EKF2 rejected GPS"):
                 continue
-            if diff_m is not None and float(diff_m) < 8.0 and t.startswith("EKF vs Raw GPS diverged"):
+            if diff_m is not None and float(diff_m) < 15.0 and t.startswith("EKF vs Raw GPS diverged"):
                 continue
             if (not armed or rf_ok) and t.startswith("LiDAR out of range"):
+                continue
+            if (pct < 0 or pct >= crit) and t.startswith("LOW BATTERY ("):
+                continue
+            if ready and t.startswith(("Preflight Fail", "PREFLIGHT FAIL")):
                 continue
             kept.append(a)
         self._backend_alerts = kept
 
+    _DERIVED_COVERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("ekf-gps-rej", ("EKF2 rejected GPS",)),
+        ("ekf-gps-div", ("EKF vs Raw GPS diverged",)),
+        ("lidar-oob", ("LiDAR out of range",)),
+        ("batt-critical", ("LOW BATTERY (",)),
+    )
+
     def _sync_backend_alerts(self) -> None:
         now = time.monotonic()
-        self._backend_alerts = [a for a in self._backend_alerts if a["expires_at"] > now]
+        connected = bool(self._frame.get("connected"))
+        kept_backend = []
+        for a in self._backend_alerts:
+            exp = a.get("expires_at")
+            if exp is not None and exp <= now:
+                self._expired_keys.add(str(a["id"]))
+                continue
+            kept_backend.append(a)
+        self._backend_alerts = kept_backend
         self._clear_resolved_backend_alerts()
 
         derived = derive_alerts(self._frame)
@@ -447,20 +477,32 @@ class TelemetryController(QObject):
                 if until > now and k in derived_ids
             }
 
+        covered_prefixes = tuple(
+            prefix
+            for did, prefixes in self._DERIVED_COVERS
+            if did in derived_ids
+            for prefix in prefixes
+        )
+
         visible_derived = [a for a in derived if a["id"] not in self._muted]
         seen_texts = {a["text"] for a in visible_derived}
         visible_backend = []
+        superseded_keys: set[str] = set()
         for a in self._backend_alerts:
-            if a["text"] in seen_texts:
+            t = a["text"]
+            if covered_prefixes and t.startswith(covered_prefixes):
+                superseded_keys.add(str(a["id"]))
                 continue
-            seen_texts.add(a["text"])
-            visible_backend.append({"id": a["id"], "level": a["level"], "text": a["text"]})
+            if t in seen_texts:
+                continue
+            seen_texts.add(t)
+            visible_backend.append({"id": a["id"], "level": a["level"], "text": t})
 
         alerts = visible_derived + visible_backend
         alerts_changed = alerts != self._alerts
         self._alerts = alerts
 
-        # Track active vs resolved transitions in chronological history
+        # Track active vs resolved/cleared transitions in chronological history
         new_keys = {str(a["id"]) for a in alerts}
         hist_changed = False
         if new_keys != self._active_alert_keys:
@@ -470,14 +512,36 @@ class TelemetryController(QObject):
             if removed:
                 updated_hist = []
                 for item in self._history:
-                    if item.get("active") and item.get("alertKey") in removed:
+                    ak = item.get("alertKey")
+                    if item.get("active") and ak in removed:
                         item = dict(item)
                         item["active"] = False
-                        item["resolved"] = True
                         item["resolvedTime"] = now_str
+                        if ak in self._dismissed_keys:
+                            item["resolved"] = False
+                            item["dismissed"] = True
+                            item["statusText"] = "CLEARED"
+                        elif ak in superseded_keys:
+                            item["resolved"] = False
+                            item["dismissed"] = False
+                            item["statusText"] = "ACTIVE IN HUD"
+                        elif not connected:
+                            item["resolved"] = False
+                            item["dismissed"] = False
+                            item["statusText"] = "LINK LOST"
+                        elif ak in self._expired_keys:
+                            item["resolved"] = False
+                            item["dismissed"] = False
+                            item["statusText"] = "EXPIRED"
+                        else:
+                            item["resolved"] = True
+                            item["dismissed"] = False
+                            item["statusText"] = "FIXED"
                         hist_changed = True
                     updated_hist.append(item)
                 self._history = updated_hist
+                self._dismissed_keys.difference_update(removed)
+                self._expired_keys.difference_update(removed)
             if added:
                 for a in alerts:
                     ak = str(a["id"])
@@ -493,6 +557,8 @@ class TelemetryController(QObject):
                         "time": now_str,
                         "active": True,
                         "resolved": False,
+                        "dismissed": False,
+                        "statusText": "",
                         "resolvedTime": "",
                         "alertKey": ak,
                     }

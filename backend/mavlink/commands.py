@@ -566,3 +566,21 @@ class CommandHandler:
 
         ack = self._send_and_wait(cmd, send)
         return self._verdict(ack, "Orbiting target location", "orbit")
+
+    # -------------------------------------------------------------------- REBOOT
+    def reboot(self):
+        """Reboot the autopilot via MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN."""
+        if self._is_armed() is True:
+            return {"error": "Vehicle is armed — disarm before rebooting"}
+        ack = self._long(
+            mavutil.mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
+            1, 0, 0, 0, 0, 0, 0,
+            timeout=3.0,
+        )
+        if ack == "NOT_CONNECTED":
+            return {"error": "Not connected"}
+        if ack is None:
+            return {"status": "Reboot command sent (no ACK — vehicle may already be rebooting)"}
+        if ack.result == mavutil.mavlink.MAV_RESULT_ACCEPTED:
+            return {"status": "Vehicle rebooting — waiting for reconnect"}
+        return {"error": f"Reboot rejected ({_result_name(ack.result)})"}

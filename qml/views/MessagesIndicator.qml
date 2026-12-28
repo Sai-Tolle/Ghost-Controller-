@@ -263,7 +263,10 @@ Item {
                         readonly property bool isCmd: modelData.kind === "command"
                         readonly property bool isActive: Boolean(modelData.active)
                         readonly property bool isResolved: Boolean(modelData.resolved)
+                        readonly property bool isDismissed: Boolean(modelData.dismissed)
+                        readonly property string statusText: modelData.statusText || ""
                         readonly property color dotColor: isResolved ? Token.color_status_ok
+                                                        : (!isActive && !isCmd) ? Token.color_text_muted
                                                         : modelData.level === "danger" ? Token.color_status_danger
                                                         : modelData.level === "warn" ? Token.color_status_warn
                                                         : Token.color_status_ok
@@ -307,6 +310,7 @@ Item {
                                         text: isCmd ? "COMMAND"
                                             : isActive ? "ACTIVE"
                                             : isResolved ? ("FIXED " + (modelData.resolvedTime || ""))
+                                            : statusText !== "" ? (statusText + (modelData.resolvedTime ? (" " + modelData.resolvedTime) : ""))
                                             : "LOG"
                                         font.pixelSize: 10; font.weight: Font.DemiBold
                                         color: isActive ? dotColor

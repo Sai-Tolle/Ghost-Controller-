@@ -339,3 +339,9 @@ class VehicleController(QObject):
                 "lat": float(lat), "lon": float(lon), "alt": float(alt),
                 "radius": float(radius), "velocity": float(velocity),
             })
+
+    @Slot()
+    def reboot(self) -> None:
+        """Reboot the vehicle autopilot (disarmed only)."""
+        if self._runtime is not None:
+            self._runtime.reboot()
