@@ -498,11 +498,7 @@ class MissionController(QObject):
 
     @Slot(str, result=bool)
     def importFromFile(self, path: str) -> bool:
-        p = str(path)
-        if p.startswith("file://"):
-            from urllib.parse import unquote, urlsplit
-
-            p = unquote(urlsplit(p).path)
+        p = self._url_to_path(path)
         try:
             data = json.loads(_read_plan_text(p))
         except (OSError, ValueError, RecursionError):
@@ -547,6 +543,11 @@ class MissionController(QObject):
         p = self._url_to_path(path)
         if not p.lower().endswith(".json"):
             p += ".json"
+        if Path(p).is_symlink():
+            self._last_result = {"command": "EXPORT", "result": {
+                "success": False, "error": f"refusing to overwrite symlink {p}"}}
+            self.lastResultChanged.emit()
+            return False
         try:
             with open(p, "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2)
@@ -571,26 +572,7 @@ class MissionController(QObject):
 
     @Slot(str, result=bool)
     def exportToFile(self, path: str) -> bool:
-        p = str(path)
-        if p.startswith("file://"):
-            from urllib.parse import unquote, urlsplit
-
-            p = unquote(urlsplit(p).path)
-        if not p.lower().endswith(".json"):
-            p += ".json"
-        payload = {"mission": self._waypoints, "fence": self._fence}
-        try:
-            with open(p, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2)
-        except OSError:
-            self._last_result = {"command": "EXPORT", "result": {"success": False,
-                                                                 "error": f"cannot write {p}"}}
-            self.lastResultChanged.emit()
-            return False
-        self._last_result = {"command": "EXPORT", "result": {"success": True,
-                                                             "count": len(self._waypoints)}}
-        self.lastResultChanged.emit()
-        return True
+        return self._export(path, {"mission": self._waypoints, "fence": self._fence})
 
     # ---- vehicle round-trips (proven command stack) ------------------------------
 
@@ -736,11 +718,7 @@ class MissionController(QObject):
     def importQgcWaypoints(self, path: str) -> bool:
         """Import a QGC WPL file (.waypoints/.txt) — web parity parse.
         MAV_CMD 22 → TAKEOFF, 21 → LAND, everything else WAYPOINT."""
-        p = str(path)
-        if p.startswith("file://"):
-            from urllib.parse import unquote, urlsplit
-
-            p = unquote(urlsplit(p).path)
+        p = self._url_to_path(path)
         try:
             lines = _read_plan_text(p).splitlines()
         except OSError:

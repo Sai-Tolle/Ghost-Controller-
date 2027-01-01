@@ -147,6 +147,8 @@ def run(app_root: Path, smoke: bool = False, driver=None) -> int:
             if etype == "alert":
                 telemetry._push_backend_alert(
                     str(event.get("level", "warn")), str(event.get("message", "")))
+            elif etype == "alert_clear":
+                telemetry.clearBackendAlertsByScope(str(event.get("scope", "")))
             elif etype == "command_result":
                 telemetry.recordCommand(
                     str(event.get("command", "")),

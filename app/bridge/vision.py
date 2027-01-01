@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -48,14 +49,28 @@ def _resolve_vision_ws() -> Path:
 
 VISION_WS = _resolve_vision_ws()
 DEFAULT_MAPS_DIR = _MANAGED_ROOT / "maps"
+_MANAGED_LOGS_DIR = _MANAGED_ROOT / "logs"
 
 _CMD_PORT = int(os.environ.get("GH_VISION_CMD_PORT", "14660"))
 _TM_PORT = int(os.environ.get("GH_VISION_TM_PORT", "14661"))
 _MJPEG_PORT = int(os.environ.get("GH_VISION_MJPEG_PORT", "14662"))
 _CAM_PORT = int(os.environ.get("GH_VISION_CAM_PORT", "14663"))
-_UXRCE_LOG = Path("/tmp/gcs_micro_xrce.log")
+_UXRCE_LOG = _MANAGED_LOGS_DIR / "gcs_micro_xrce.log"
+_ROS2_LOG = _MANAGED_LOGS_DIR / "gcs_vision_ros2.log"
 _UXRCE_PROBE_S = 5.0
 _UXRCE_BAUDS = ("921600", "115200")
+
+
+def _open_private_log(path: Path):
+    """Open a user-private log file (0600, O_NOFOLLOW) inside a 0700 directory."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
 
 
 def _serial_port_priority(dev: str, desc: str) -> tuple[int, str]:
@@ -694,15 +709,23 @@ class VisionController(QObject):
 
     @Slot(str)
     def saveDepthMap(self, path: str = "") -> None:
-        DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True)
-        out = path.strip()
-        if not out:
+        DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        raw = path.strip()
+        if not raw:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            out = str(DEFAULT_MAPS_DIR / f"depth_map_{stamp}.ply")
+            out_path = DEFAULT_MAPS_DIR / f"depth_map_{stamp}.ply"
+        else:
+            out_path = Path(raw).expanduser()
+            if out_path.suffix.lower() != ".ply":
+                out_path = out_path.with_suffix(".ply")
+            if out_path.is_symlink():
+                self.gestureFeedback.emit("Refused symlink PLY target")
+                return
+        out = str(out_path)
         with self._lock:
             self._last_saved_ply = out
         self._send_cmd({"cmd": "depth_gesture", "payload": {"type": "save_map", "path": out}})
-        self.gestureFeedback.emit(f"Saved PLY -> {Path(out).name}")
+        self.gestureFeedback.emit(f"Saved PLY -> {out_path.name}")
         self.stateChanged.emit()
 
     @Slot()
@@ -846,7 +869,7 @@ class VisionController(QObject):
         if self.px4ModesRegistered:
             return True
         try:
-            if _UXRCE_LOG.is_file():
+            if not _UXRCE_LOG.is_symlink() and _UXRCE_LOG.is_file():
                 txt = _UXRCE_LOG.read_text(encoding="utf-8", errors="ignore")
                 return "session established" in txt or "participant created" in txt
         except OSError:
@@ -873,7 +896,7 @@ class VisionController(QObject):
     def _start_uxrce_candidate(self, agent_bin: str, args: list[str]) -> bool:
         self._stop_uxrce_proc()
         try:
-            with open(_UXRCE_LOG, "w") as log_file:
+            with _open_private_log(_UXRCE_LOG) as log_file:
                 proc = subprocess.Popen(
                     [agent_bin, *args],
                     stdout=log_file,
@@ -936,22 +959,23 @@ class VisionController(QObject):
     @staticmethod
     def _resolve_ros_activation(vision_ws: Path) -> str | None:
         """Return bash snippet that activates either the managed micromamba ROS 2 env or /opt/ros/humble."""
+        local_setup = vision_ws / "install" / "local_setup.bash"
         use_managed = (
             (_MANAGED_ENV / "conda-meta").is_dir()
             and _MANAGED_MAMBA.is_file()
             and (vision_ws == _MANAGED_WS or not Path("/opt/ros/humble/setup.bash").exists())
         )
-        if use_managed and (vision_ws / "install" / "local_setup.bash").exists():
+        if use_managed and local_setup.exists():
             return (
-                f'export MAMBA_ROOT_PREFIX="{_MANAGED_ROOT / "mamba"}" && '
-                f'eval "$("{_MANAGED_MAMBA}" shell hook -s bash)" && '
-                f'micromamba activate "{_MANAGED_ENV}" && '
-                f'source "{vision_ws}/install/local_setup.bash"'
+                f"export MAMBA_ROOT_PREFIX={shlex.quote(str(_MANAGED_ROOT / 'mamba'))} && "
+                f'eval "$({shlex.quote(str(_MANAGED_MAMBA))} shell hook -s bash)" && '
+                f"micromamba activate {shlex.quote(str(_MANAGED_ENV))} && "
+                f"source {shlex.quote(str(local_setup))}"
             )
-        if Path("/opt/ros/humble/setup.bash").exists() and (vision_ws / "install" / "local_setup.bash").exists():
+        if Path("/opt/ros/humble/setup.bash").exists() and local_setup.exists():
             return (
-                f'source /opt/ros/humble/setup.bash && '
-                f'source "{vision_ws}/install/local_setup.bash"'
+                f"source /opt/ros/humble/setup.bash && "
+                f"source {shlex.quote(str(local_setup))}"
             )
         return None
 
@@ -972,13 +996,22 @@ class VisionController(QObject):
             cam_src = "gz" if self._is_gz_running() else "none"
         elif cam_src not in ("gz", "rtp", "gcs", "none"):
             cam_src = "none"
-        DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            alt = float(targetAlt)
+        except (TypeError, ValueError):
+            alt = 1.5
+        if not math.isfinite(alt):
+            alt = 1.5
+        alt = max(0.2, min(120.0, alt))
+        DEFAULT_MAPS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         ply_out = DEFAULT_MAPS_DIR / f"depth_map_{stamp}.ply"
         launch_cmd = (
             f"{ros_activate} && "
             f"exec ros2 launch px4_vision_offboard vision_modes.launch.py "
-            f"camera_source:={cam_src} target_alt_m:={float(targetAlt):.2f} save_map_path:={ply_out}"
+            f"{shlex.quote(f'camera_source:={cam_src}')} "
+            f"{shlex.quote(f'target_alt_m:={alt:.2f}')} "
+            f"{shlex.quote(f'save_map_path:={ply_out}')}"
         )
         # Clean environment so ~/.bashrc underlays (like px4_ros2_ws) cannot shadow px4_vision_ws
         clean_env = {
@@ -1006,7 +1039,7 @@ class VisionController(QObject):
         ):
             if key in os.environ:
                 clean_env[key] = os.environ[key]
-        with open("/tmp/gcs_vision_ros2.log", "w") as log_file:
+        with _open_private_log(_ROS2_LOG) as log_file:
             proc = subprocess.Popen(
                 ["bash", "-c", launch_cmd],
                 env=clean_env,

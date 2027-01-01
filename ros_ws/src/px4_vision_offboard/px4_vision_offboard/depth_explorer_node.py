@@ -372,7 +372,10 @@ class DepthExplorerNode(Node):
                 self._gesture_action = f"mode={m}"
 
         elif gtype == "save_map":
-            out = Path(str(data.get("path", self.save_map_path)))
+            raw_path = str(data.get("path", "") or "").strip()
+            out = Path(raw_path).expanduser() if raw_path else self.save_map_path
+            if out.suffix.lower() != ".ply" or out.is_symlink():
+                return
             self.save_ply_now(out)
             self._gesture_action = f"saved_ply({self._ply_saved_count})"
 

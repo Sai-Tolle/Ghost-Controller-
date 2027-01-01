@@ -559,6 +559,10 @@ class VoxelMap3D:
             filter_outliers=True,
         )
         out = Path(path)
+        if out.suffix.lower() != ".ply":
+            raise ValueError("save_ply target must have a .ply extension")
+        if out.is_symlink():
+            raise ValueError("Refusing to write PLY map through a symlink")
         out.parent.mkdir(parents=True, exist_ok=True)
         n = int(len(xyz))
         header = (

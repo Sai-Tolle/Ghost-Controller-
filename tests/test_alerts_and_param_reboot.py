@@ -358,9 +358,205 @@ def test_params_view_reboot_integration() -> None:
     app.processEvents()
 
 
+def test_dedup_and_subsystem_auto_clear() -> None:
+    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+
+    from app.bridge.telemetry import TelemetryController
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    tm = TelemetryController()
+
+    healthy = {
+        "connected": True, "armed": False, "mode": "ALTCTL", "state": "STANDBY",
+        "gps_fix": 3, "sats": 10, "nav_source": "GPS", "battery_pct": 80.0,
+        "ekf_gps_fused": True, "ekf_gps_diff_m": 0.5, "ready": True,
+        "health_reason": "OK", "local_pos_ok": True,
+    }
+    tm.ingest_frame(healthy)
+
+    # 1. Case-insensitive & whitespace deduplication (single alert + single history entry)
+    tm.pushBackendAlert("warning", "Failsafe enabled: no RC")
+    tm.pushBackendAlert("critical", "FAILSAFE ENABLED: NO RC")
+    tm.pushBackendAlert("warning", "  Failsafe   enabled: no RC ")
+    app.processEvents()
+    _check(tm.activeAlertCount == 1, f"Case-variant duplicate collapsed to 1 active alert: {tm.alerts}")
+    _check(
+        tm.alerts[0]["level"] == "danger" and tm.alerts[0]["text"] == "Failsafe enabled: no RC",
+        f"Upgraded severity & preserved mixed-case text: {tm.alerts}",
+    )
+    _check(len(tm.messageHistory) == 1, f"History has no duplicate for case variants: {tm.messageHistory}")
+    tm.clearBackendAlertsByScope("failsafe")
+    _check(tm.activeAlertCount == 0 and tm.messageHistory[0]["statusText"] == "FIXED",
+           f"clearBackendAlertsByScope('failsafe') clears & marks FIXED: {tm.messageHistory}")
+
+    # 2. Numeric updates & backend->derived coalescing produce zero duplicates
+    tm.ingest_frame(dict(healthy, battery_pct=-1.0, battery_v=4.8))
+    tm.pushBackendAlert("critical", "LOW BATTERY (12%)")
+    tm.pushBackendAlert("critical", "LOW BATTERY (11%)")
+    _check(tm.activeAlertCount == 1 and tm.alerts[0]["text"] == "LOW BATTERY (11%)",
+           f"Numeric LOW BATTERY updates in place without stacking: {tm.alerts}")
+    tm.ingest_frame(dict(healthy, battery_pct=11.0, battery_v=11.0))
+    _check(tm.activeAlertCount == 1 and tm.alerts[0]["id"] == "batt-critical",
+           f"Derived batt-critical supersedes LOW BATTERY: {tm.alerts}")
+    active_hist = [h for h in tm.messageHistory if h.get("active")]
+    active_in_hud = [h for h in tm.messageHistory if h.get("statusText") == "ACTIVE IN HUD"]
+    _check(len(active_hist) == 1 and len(active_in_hud) == 0,
+           f"History coalesced LOW BATTERY into batt-critical without ACTIVE IN HUD duplicate: {tm.messageHistory}")
+    tm.ingest_frame(dict(healthy, battery_pct=85.0, battery_v=16.5))
+    _check(tm.activeAlertCount == 0, f"batt-critical cleared after charge: {tm.alerts}")
+
+    # 3. GPS jamming clears after unhealthy -> healthy transition
+    tm.ingest_frame(dict(healthy, ekf_gps_fused=False, ekf_gps_diff_m=42.0, ready=False))
+    tm.pushBackendAlert("warning", "GPS reports critical jamming state")
+    _check(any("jamming" in a["text"].lower() for a in tm.alerts), "Jamming alert active while EKF rejects GPS")
+    tm.ingest_frame(dict(healthy, ekf_gps_fused=True, ekf_gps_diff_m=0.5, ready=True))
+    _check(tm.activeAlertCount == 0, f"Jamming & EKF alerts clear on recovery transition: {tm.alerts}")
+
+    # 4. EKF vs Raw GPS diverged clears even when diff_m becomes None upon recovery
+    tm.ingest_frame(dict(healthy, ekf_gps_diff_m=56.0))
+    tm.pushBackendAlert("critical", "EKF vs Raw GPS diverged (56 m)")
+    tm.pushBackendAlert("critical", "EKF vs Raw GPS diverged (57 m)")
+    _check(len([a for a in tm.alerts if "diverged" in a["text"].lower() or "offset" in a["text"].lower()]) == 1,
+           f"Divergence alert not duplicated: {tm.alerts}")
+    tm.ingest_frame(dict(healthy, ekf_gps_diff_m=None, ekf_gps_fused=True, gps_fix=3))
+    _check(tm.activeAlertCount == 0, f"EKF divergence clears when diff_m returns to None on healthy GPS: {tm.alerts}")
+
+    # 5. Subsystem-specific Preflight Fail clears independently even while prearm_ok=False
+    tm.ingest_frame(dict(healthy, gps_fix=0, nav_source="NONE", prearm_ok=False, rc_ok=False, ready=False))
+    tm.pushBackendAlert("warning", "Preflight Fail: GPS missing")
+    tm.pushBackendAlert("warning", "Failsafe enabled: no RC")
+    _check(any("GPS missing" in a["text"] for a in tm.alerts) and any("no RC" in a["text"] for a in tm.alerts),
+           f"GPS and RC faults both active: {tm.alerts}")
+    tm.ingest_frame(dict(healthy, gps_fix=3, nav_source="GPS", prearm_ok=False, rc_ok=False, ready=False))
+    _check(
+        not any("GPS missing" in a["text"] for a in tm.alerts)
+        and any("no RC" in a["text"] for a in tm.alerts),
+        f"GPS preflight clears on 3D fix even while RC fault keeps prearm_ok=False: {tm.alerts}",
+    )
+    tm.ingest_frame(dict(healthy, gps_fix=3, nav_source="GPS", prearm_ok=False, rc_ok=True, ready=True))
+    _check(tm.activeAlertCount == 0, f"RC failsafe clears when rc_ok becomes True: {tm.alerts}")
+
+    # 6. Mag / EKF / Yaw estimate clear when sensors/EKF recover
+    tm.ingest_frame(dict(healthy, mag_ok=False, ekf_ok=False, local_pos_ok=False, prearm_ok=False, ready=False))
+    tm.pushBackendAlert("warning", "Preflight Fail: Compass 0 uncalibrated")
+    tm.pushBackendAlert("critical", "Yaw estimate error")
+    tm.ingest_frame(dict(healthy, mag_ok=True, ekf_ok=True, local_pos_ok=True, prearm_ok=False, ready=True))
+    _check(tm.activeAlertCount == 0, f"Compass and Yaw estimate alerts clear on mag/ekf recovery: {tm.alerts}")
+
+    # 6b. PX4 boot 'Preflight Fail: No connection to the GCS' clears once GCS link is connected
+    tm.ingest_frame(dict(healthy, connected=True, prearm_ok=False, ready=False))
+    tm.pushBackendAlert("warning", "Preflight Fail: No connection to the GCS")
+    tm.ingest_frame(dict(healthy, connected=True, prearm_ok=False, ready=True))
+    _check(tm.activeAlertCount == 0, f"'No connection to the GCS' clears while connected: {tm.alerts}")
+
+    # 7. QML MessagesIndicator shows 1 row on duplicates and All Clear after fix
+    engine = QQmlApplicationEngine()
+    tok_comp = QQmlComponent(engine, QUrl.fromLocalFile(str(next((ROOT / "qml" / "theme").glob("*.qml")))))
+    tok = tok_comp.create()
+    ctx = engine.rootContext()
+    ctx.setContextProperty("Telemetry", tm)
+    ctx.setContextProperty("Token", tok)
+    comp = QQmlComponent(engine, QUrl.fromLocalFile(str(ROOT / "qml" / "views" / "MessagesIndicator.qml")))
+    root = comp.create()
+    app.processEvents()
+
+    tm.ingest_frame(dict(healthy, rc_ok=False))
+    tm.pushBackendAlert("warning", "Failsafe enabled: no RC")
+    tm.pushBackendAlert("critical", "FAILSAFE ENABLED: NO RC")
+    app.processEvents()
+    cur_list = root.findChild(QObject, "currentErrorsList")
+    _check(
+        root.property("activeCount") == 1 and cur_list is not None and cur_list.property("count") == 1,
+        f"MessagesIndicator activeCount==1 and list count==1 on duplicate push: {root.property('activeCount')}",
+    )
+    tm.ingest_frame(dict(healthy, rc_ok=True))
+    app.processEvents()
+    _check(
+        root.property("activeCount") == 0 and root.property("tone") == "ok" and cur_list.property("count") == 0,
+        "MessagesIndicator clears automatically and returns to ok tone after RC recovery",
+    )
+    del root, engine
+    app.processEvents()
+
+
+def test_workers_no_duplicate_statustext_alerts() -> None:
+    import queue
+
+    from mavlink.health_worker import HealthWorker
+    from mavlink.telemetry_worker import telemetry_worker
+
+    class _Bus:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        def publish_sync(self, ev: dict) -> None:
+            self.events.append(ev)
+
+    class _Noop:
+        def handle_message(self, _m):
+            pass
+
+    class _Shared:
+        def update(self, **_kw):
+            pass
+
+    def _msg(mtype: str, **kw):
+        return SimpleNamespace(get_type=lambda: mtype, get_srcComponent=lambda: 1, **kw)
+
+    msg_q: queue.Queue = queue.Queue()
+    state_q: queue.Queue = queue.Queue()
+    health_q: queue.Queue = queue.Queue()
+    bus = _Bus()
+
+    hw = HealthWorker(health_q, bus)
+    threading.Thread(
+        target=telemetry_worker,
+        args=(msg_q, bus, state_q, health_q, _Shared(), _Noop(), _Noop(), _Noop(), _Noop(), _Noop(), _Noop()),
+        daemon=True,
+    ).start()
+    threading.Thread(target=hw.run, daemon=True).start()
+
+    # SYS_STATUS without PREARM_CHECK bit must NOT report nav_sensors['prearm'] == False
+    msg_q.put(_msg("HEARTBEAT", custom_mode=(4 << 16) | (2 << 24), base_mode=0, system_status=3))
+    msg_q.put(_msg(
+        "SYS_STATUS",
+        onboard_control_sensors_present=39,
+        onboard_control_sensors_enabled=39,
+        onboard_control_sensors_health=39,
+        voltage_battery=16400,
+        battery_remaining=88,
+    ))
+    msg_q.put(_msg("STATUSTEXT", severity=4, text="Failsafe enabled: no RC"))
+    msg_q.put(_msg("STATUSTEXT", severity=2, text="Preflight Fail: Battery 1 unhealthy"))
+    time.sleep(0.25)
+
+    alert_msgs = [e["message"] for e in bus.events if e.get("type") == "alert"]
+    _check(
+        alert_msgs == ["Failsafe enabled: no RC", "Preflight Fail: Battery 1 unhealthy"],
+        f"Workers emit exactly 1 alert per STATUSTEXT (no UPPERCASE duplicate): {alert_msgs}",
+    )
+    _check(
+        hw.get_health()["nav_sensors"]["prearm"] is None,
+        f"HealthWorker keeps prearm=None when PREARM_CHECK bit not advertised: {hw.get_health()['nav_sensors']}",
+    )
+
+    # Recovery STATUSTEXT clears failsafe & emits alert_clear without error alert
+    msg_q.put(_msg("STATUSTEXT", severity=4, text="Failsafe off"))
+    time.sleep(0.2)
+    alert_msgs_after = [e["message"] for e in bus.events if e.get("type") == "alert"]
+    clears = [e for e in bus.events if e.get("type") == "alert_clear"]
+    _check(alert_msgs_after == alert_msgs, f"'Failsafe off' does not emit error alert: {alert_msgs_after}")
+    _check(hw.get_health()["failsafe"] is None, f"'Failsafe off' clears HealthWorker failsafe: {hw.get_health()}")
+    _check(any(c.get("scope") == "failsafe" for c in clears), f"alert_clear(scope='failsafe') emitted: {clears}")
+
+
 if __name__ == "__main__":
     test_alert_clear_and_resolution_lifecycle()
     test_messages_indicator_qml_labels()
+    test_dedup_and_subsystem_auto_clear()
+    test_workers_no_duplicate_statustext_alerts()
     test_command_handler_reboot_and_worker()
     test_params_view_reboot_integration()
     print(f"\n{'ALL ALERT & PARAM REBOOT TESTS PASSED' if not FAILURES else f'{len(FAILURES)} FAILURES'}")

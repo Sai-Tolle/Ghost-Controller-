@@ -50,7 +50,12 @@ class HealthWorker:
 
             # SYS_STATUS
             if msg_type == "SYS_STATUS":
-                bits = msg.onboard_control_sensors_health
+                bits = int(getattr(msg, "onboard_control_sensors_health", 0) or 0)
+                s_present = int(getattr(msg, "onboard_control_sensors_present", 0) or 0)
+                s_enabled = int(getattr(msg, "onboard_control_sensors_enabled", 0) or 0)
+                s_active = (s_present & s_enabled) if (s_present and s_enabled) else (s_enabled or s_present)
+                rf_bit = getattr(mavutil.mavlink, "MAV_SYS_STATUS_SENSOR_LASER_POSITION", 256)
+                prearm_bit = getattr(mavutil.mavlink, "MAV_SYS_STATUS_PREARM_CHECK", 268435456)
 
                 self.health["sensors"] = {
                     "gyro": bool(bits & mavutil.mavlink.MAV_SYS_STATUS_SENSOR_3D_GYRO),
@@ -60,8 +65,8 @@ class HealthWorker:
                 }
                 self.health["nav_sensors"] = {
                     "optical_flow": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_SENSOR_OPTICAL_FLOW", 128)),
-                    "rangefinder": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_SENSOR_LASER_POSITION", 256)),
-                    "prearm": bool(bits & getattr(mavutil.mavlink, "MAV_SYS_STATUS_PREARM_CHECK", 268435456)),
+                    "rangefinder": (bool(bits & rf_bit) if (not s_active or (s_active & rf_bit)) else None),
+                    "prearm": (bool(bits & prearm_bit) if (not s_active or (s_active & prearm_bit)) else None),
                 }
 
                 # 65535 mV is MAVLink for "unknown", not 65.5 V
@@ -81,9 +86,13 @@ class HealthWorker:
             # HEARTBEAT
             elif msg_type == "HEARTBEAT":
                 status_map = {
+                    getattr(mavutil.mavlink, "MAV_STATE_BOOT", 1): "BOOT",
+                    getattr(mavutil.mavlink, "MAV_STATE_CALIBRATING", 2): "CALIBRATING",
                     mavutil.mavlink.MAV_STATE_STANDBY: "STANDBY",
                     mavutil.mavlink.MAV_STATE_ACTIVE: "ACTIVE",
-                    mavutil.mavlink.MAV_STATE_CRITICAL: "CRITICAL"
+                    mavutil.mavlink.MAV_STATE_CRITICAL: "CRITICAL",
+                    getattr(mavutil.mavlink, "MAV_STATE_EMERGENCY", 6): "EMERGENCY",
+                    getattr(mavutil.mavlink, "MAV_STATE_POWEROFF", 7): "POWEROFF",
                 }
 
                 self.health["system_status"] = status_map.get(msg.system_status, "UNKNOWN")
@@ -114,15 +123,27 @@ class HealthWorker:
                     # 0-4). Info lines such as "Failsafe disabled" and
                     # pre-arm "Preflight Fail:" warnings must not latch an
                     # active failsafe that blocks takeoff after arming.
+                    # Note: telemetry_worker already emits the UI "alert" event
+                    # for STATUSTEXT, so we only update health["failsafe"] here
+                    # to avoid duplicate mixed-case / UPPERCASE alerts.
                     low = text.lower()
-                    is_failsafe = (
-                        "failsafe" in low
-                        and "disabled" not in low
-                        and "cleared" not in low
+                    is_recovery = (
+                        ("failsafe" in low and any(w in low for w in ("disabled", "cleared", "off", "recovered", "normal")))
+                        or "ready for takeoff" in low
+                        or "preflight checks passed" in low
+                        or "prearm checks passed" in low
                     )
-                    is_critical_fail = msg.severity <= 2 and "fail" in low
-                    if msg.severity <= 4 and (is_failsafe or is_critical_fail):
-                        self._trigger_failsafe(text.upper(), now)
+                    if is_recovery:
+                        self.health["failsafe"] = None
+                    else:
+                        is_failsafe = (
+                            "failsafe" in low
+                            and not any(w in low for w in ("disabled", "cleared", "off", "recovered", "normal"))
+                        )
+                        is_critical_fail = msg.severity <= 2 and "fail" in low
+                        if msg.severity <= 4 and (is_failsafe or is_critical_fail):
+                            self.health["failsafe"] = text.upper()
+                            self.last_failsafe_time = now
 
             # PUBLISH
             if now - self.last_publish_time > self.publish_interval:

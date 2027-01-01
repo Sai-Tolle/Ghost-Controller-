@@ -653,6 +653,8 @@ class ParamController(QObject):
         path = _local_path(url)
         if path.suffix == "":
             path = path.with_suffix(".params")
+        if path.is_symlink():
+            return {"ok": False, "error": "Refusing to overwrite a symlink"}
         m = self._mgr._master() if self._mgr is not None else None
         sysid = int(getattr(m, "target_system", 1) or 1) if m else 1
         compid = int(getattr(m, "target_component", 1) or 1) if m else 1
@@ -668,7 +670,11 @@ class ParamController(QObject):
             return {"ok": False, "error": "Load the vehicle's parameters first"}
         path = _local_path(url)
         try:
-            entries = self._P.parse_text_entries(path.read_text(errors="replace"))
+            if not path.is_file():
+                return {"ok": False, "error": "Not a regular file"}
+            if path.stat().st_size > 4 * 1024 * 1024:
+                return {"ok": False, "error": "Parameter file too large (max 4 MB)"}
+            entries = self._P.parse_text_entries(path.read_text(encoding="utf-8", errors="replace"))
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
         if not entries:

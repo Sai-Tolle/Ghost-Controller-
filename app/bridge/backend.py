@@ -162,11 +162,18 @@ class BackendRuntimeSource:
         wh = self._worker_health
         wh_nav = wh.get("nav_sensors") or {}
         prearm_ok = sys_h.get("prearm_ok")
-        if prearm_ok is None and "prearm" in wh_nav:
+        if prearm_ok is None and not sys_h and wh_nav.get("prearm") is not None:
             prearm_ok = bool(wh_nav["prearm"])
         rf_h_ok = sys_h.get("rangefinder_health_ok")
-        if rf_h_ok is None and "rangefinder" in wh_nav:
+        if rf_h_ok is None and not sys_h and wh_nav.get("rangefinder") is not None:
             rf_h_ok = bool(wh_nav["rangefinder"])
+        rc_ok = rc.get("rx_ok") if rc else sys_h.get("rc_health_ok")
+        if rc_ok is False and sys_h.get("rc_health_ok") is True:
+            rc_ok = True
+        ekf_ok = (
+            bool(est.get("attitude")) and bool(est.get("pos_horiz_rel") or est.get("pos_horiz_abs"))
+            if est else sys_h.get("ahrs_ok")
+        )
 
         yaw_deg = (math.degrees(att.get("yaw", 0.0)) % 360.0) if att else 0.0
         cog = gps.get("cog")
@@ -218,6 +225,13 @@ class BackendRuntimeSource:
             "prearm_ok": prearm_ok,
             "rangefinder_health_ok": rf_h_ok,
             "battery_health_ok": sys_h.get("battery_health_ok"),
+            "gyro_ok": sys_h.get("gyro_ok"),
+            "accel_ok": sys_h.get("accel_ok"),
+            "mag_ok": sys_h.get("mag_ok"),
+            "gps_health_ok": sys_h.get("gps_health_ok"),
+            "flow_health_ok": sys_h.get("flow_health_ok"),
+            "rc_ok": rc_ok,
+            "ekf_ok": ekf_ok,
             "failsafe_active": bool(wh.get("failsafe")) if wh else None,
             "system_status": str(wh.get("system_status", "")) if wh else "",
             "nav_source": str(nav.get("source") or ("GPS" if int(gps.get("fix_type", 0) or 0) >= 3 else "NONE")),

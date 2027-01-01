@@ -113,7 +113,17 @@ class OsmTileFetcher:
         # new TCP + TLS handshake per tile. Falls back to urllib (which honours
         # HTTP(S)_PROXY) when a proxy applies to the tile host.
         self._local = threading.local()
-        self._opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_SSL_CTX))
+
+        class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+                    raise urllib.error.HTTPError(newurl, code, "refused non-HTTP redirect", headers, fp)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        self._opener = urllib.request.build_opener(
+            _HttpOnlyRedirectHandler(),
+            urllib.request.HTTPSHandler(context=_SSL_CTX),
+        )
         self._fail_streak = 0
         self._ready_cb = None            # called (from a worker thread) when a tile finishes downloading
         self._lock = threading.Lock()

@@ -355,6 +355,13 @@ def telemetry_worker(
                 "prearm_ok": bool(s_health & 268435456) if (s_active & 268435456) else None,
                 "rangefinder_health_ok": bool(s_health & 256) if (s_active & 256) else None,
                 "battery_health_ok": bool(s_health & 33554432) if (s_active & 33554432) else None,
+                "gyro_ok": bool(s_health & 1) if (s_active & 1) else None,
+                "accel_ok": bool(s_health & 2) if (s_active & 2) else None,
+                "mag_ok": bool(s_health & 4) if (s_active & 4) else None,
+                "gps_health_ok": bool(s_health & 32) if (s_active & 32) else None,
+                "flow_health_ok": bool(s_health & 64) if (s_active & 64) else None,
+                "rc_health_ok": bool(s_health & 65536) if (s_active & 65536) else None,
+                "ahrs_ok": bool(s_health & 2097152) if (s_active & 2097152) else None,
             }
 
         elif msg_type == "BATTERY_STATUS":
@@ -421,6 +428,15 @@ def telemetry_worker(
                     "data": {"ready": False, "reason": "KILL",
                              "last_message": f"⚠ {text}", "ts": time.time()},
                 })
+            elif "FAILSAFE" in upper and any(w in upper for w in ("DISABLED", "CLEARED", "OFF", "RECOVERED", "NORMAL")):
+                statustext_alert_times.clear()
+                event_bus.publish_sync({"type": "alert_clear", "scope": "failsafe", "timestamp": time.time()})
+            elif any(p in upper for p in ("READY FOR TAKEOFF", "PREFLIGHT CHECKS PASSED", "PREARM CHECKS PASSED")):
+                statustext_alert_times.clear()
+                event_bus.publish_sync({"type": "alert_clear", "scope": "preflight", "timestamp": time.time()})
+            elif "JAMMING" in upper and any(w in upper for w in ("CLEARED", "ENDED", "STOPPED", "NORMAL", "NO LONGER", "RECOVERED")):
+                statustext_alert_times.clear()
+                event_bus.publish_sync({"type": "alert_clear", "scope": "gps", "timestamp": time.time()})
             elif severity <= 2 or (
                 severity <= 4
                 and (

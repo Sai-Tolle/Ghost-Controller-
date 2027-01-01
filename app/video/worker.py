@@ -146,6 +146,23 @@ def redact_url(url: str) -> str:
         return "<invalid url>"
 
 
+def _redact_error(err: object, url: str) -> str:
+    text = str(err).replace(url, redact_url(url))
+    try:
+        parts = urlsplit(url)
+        if parts.password:
+            host = parts.hostname or ""
+            if ":" in host:
+                host = f"[{host}]"
+            redacted_netloc = f"{parts.username or ''}:***@{host}" + (f":{parts.port}" if parts.port else "")
+            if parts.netloc:
+                text = text.replace(parts.netloc, redacted_netloc)
+            text = text.replace(f":{parts.password}@", ":***@")
+    except ValueError:
+        pass
+    return text
+
+
 def _tcp_reachable(host: str, port: int, timeout: float = 1.0) -> bool:
     """Cheap TCP pre-check before an expensive RTSP/HTTP handshake (same
     trick as GCS/video/source_detector.py)."""
@@ -437,24 +454,32 @@ class VideoWorker:
             self._stop.wait(1.0 / 30.0)
 
     def _run_mjpeg(self, url: str) -> None:
-        from urllib.request import urlopen
+        from urllib.error import HTTPError
+        from urllib.request import HTTPRedirectHandler, build_opener
 
         import cv2
         import numpy as np
 
+        class _HttpOnlyRedirectHandler(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                if urlsplit(newurl).scheme.lower() not in ("http", "https"):
+                    raise HTTPError(newurl, code, "refused non-HTTP redirect", headers, fp)
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
         buf = b""
         # urlopen also speaks file:// and ftp://. The controller validates the
         # scheme, but a URL restored from the settings file never went through
-        # it, so enforce it at the point of use.
+        # it, so enforce it at the point of use (and on redirects).
         if urlsplit(url).scheme.lower() not in ("http", "https"):
             self._hub.last_error = "mjpeg: URL must start with http:// or https://"
             self._stop.wait(2.0)
             return
+        opener = build_opener(_HttpOnlyRedirectHandler())
         while not self._stop.is_set() and not self._wake.is_set():
             try:
                 # stdlib streaming GET — no requests dependency; the multipart
                 # boundary scan matches CameraTrack._mjpeg_reader exactly.
-                with urlopen(url, timeout=10) as resp:
+                with opener.open(url, timeout=10) as resp:
                     ctype = resp.headers.get("Content-Type", "")
                     if "multipart/x-mixed-replace" not in ctype and "image/jpeg" not in ctype:
                         raise RuntimeError(f"not an MJPEG endpoint ({ctype or 'no content-type'})")
@@ -487,7 +512,7 @@ class VideoWorker:
                             # of growing without bound.
                             buf = buf[-1024:]
             except Exception as exc:  # noqa: BLE001 — reconnect like CameraTrack
-                self._hub.last_error = f"mjpeg: {exc}"
+                self._hub.last_error = f"mjpeg: {_redact_error(exc, url)}"
                 self._stop.wait(1.0)
 
     @staticmethod
@@ -533,7 +558,7 @@ class VideoWorker:
                     self._stop.wait(1.0)
                     continue
             except Exception as exc:  # noqa: BLE001
-                self._hub.last_error = str(exc)
+                self._hub.last_error = _redact_error(exc, source) if isinstance(source, str) else str(exc)
                 self._stop.wait(1.0)
                 continue
             failures = 0

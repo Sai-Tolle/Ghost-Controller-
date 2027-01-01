@@ -8,6 +8,7 @@ calls `attach_source(RealBackendSource(...))` instead — see backend.py.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -49,6 +50,13 @@ _FRAME_DEFAULTS: dict = {
     "prearm_ok": None,
     "rangefinder_health_ok": None,
     "battery_health_ok": None,
+    "gyro_ok": None,
+    "accel_ok": None,
+    "mag_ok": None,
+    "gps_health_ok": None,
+    "flow_health_ok": None,
+    "rc_ok": None,
+    "ekf_ok": None,
     "failsafe_active": None,
     "system_status": "",
     # raw sub-dicts for panels (velocity.source drives the SPEED "EKF" note).
@@ -370,24 +378,114 @@ class TelemetryController(QObject):
         self._apply_backend_alert(alert_id, level, message, ttl)
         return alert_id
 
+    @staticmethod
+    def _canonical_backend_key(text: str) -> str:
+        norm = " ".join(text.strip().split()).lower()
+        for prefix, key in (
+            ("low battery (", "low_battery"),
+            ("ekf vs raw gps diverged", "ekf_gps_diverged"),
+            ("ekf2 rejected gps", "ekf_gps_rejected"),
+            ("lidar out of range", "lidar_oob"),
+            ("auto disarmed", "auto_disarmed"),
+            ("gps lost in ", "gps_lost"),
+        ):
+            if norm.startswith(prefix):
+                return key
+        return norm
+
+    def _observe_fault_state(self, item: dict) -> None:
+        f = self._frame
+        if not f.get("connected"):
+            return
+        faults: set[str] = item.setdefault("faults", set())
+        gps_fix = int(f.get("gps_fix") or 0)
+        ekf_fused = f.get("ekf_gps_fused")
+        diff_m = f.get("ekf_gps_diff_m")
+        if (
+            gps_fix < 3
+            or ekf_fused is False
+            or (diff_m is not None and float(diff_m) >= 15.0)
+            or f.get("gps_health_ok") is False
+        ):
+            faults.add("gps")
+        if f.get("ekf_ok") is False or f.get("local_pos_ok") is False or ekf_fused is False:
+            faults.add("ekf")
+        if f.get("mag_ok") is False:
+            faults.add("mag")
+        if f.get("accel_ok") is False:
+            faults.add("accel")
+        if f.get("gyro_ok") is False:
+            faults.add("gyro")
+        if f.get("rc_ok") is False:
+            faults.add("rc")
+        if f.get("prearm_ok") is False or f.get("ready") is False:
+            faults.add("not_ready")
+        sys_status = str(f.get("system_status") or "").upper()
+        if f.get("failsafe_active") is True or sys_status in ("CRITICAL", "EMERGENCY"):
+            faults.add("failsafe")
+
     def _apply_backend_alert(self, alert_id: int, level: str, message: str, ttl_s: float | None = None) -> None:
-        # Avoid stacking identical active backend alerts
-        text = str(message)
+        # Avoid stacking identical / case-variant / numeric-update active backend alerts
+        text = " ".join(str(message or "").strip().split())
+        if not text:
+            return
+        if ttl_s is None and text.lower().startswith("auto disarmed"):
+            ttl_s = 15.0
         lvl = "danger" if str(level).lower() in ("danger", "critical", "error") else "warn"
         expires_at = (time.monotonic() + ttl_s) if ttl_s is not None else None
+        canon = self._canonical_backend_key(text)
         for existing in self._backend_alerts:
-            if existing["text"] == text:
+            if existing.get("canon") == canon or existing["text"].lower() == text.lower():
                 existing["expires_at"] = expires_at
-                existing["level"] = lvl
+                if lvl == "danger":
+                    existing["level"] = "danger"
+                elif existing["text"].lower() != text.lower():
+                    existing["level"] = lvl
+                # Keep mixed-case wording if an uppercase duplicate arrives
+                if not (text.isupper() and not existing["text"].isupper()):
+                    existing["text"] = text
+                self._observe_fault_state(existing)
                 self._sync_backend_alerts()
                 return
-        self._backend_alerts.append({
+        item = {
             "id": alert_id,
             "level": lvl,
             "text": text,
+            "canon": canon,
             "expires_at": expires_at,
-        })
+            "faults": set(),
+        }
+        self._observe_fault_state(item)
+        self._backend_alerts.append(item)
         self._sync_backend_alerts()
+
+    @Slot(str)
+    def clearBackendAlertsByScope(self, scope: str) -> None:
+        sc = str(scope or "").strip().lower()
+        if not sc:
+            return
+        if threading.current_thread() is not self._owner_thread:
+            with self._pending_lock:
+                self._pending_events.append(("clear_scope", sc))
+            return
+        self._apply_clear_scope(sc)
+
+    def _apply_clear_scope(self, scope: str) -> None:
+        if not self._backend_alerts:
+            return
+        kept = []
+        for a in self._backend_alerts:
+            tl = a.get("text", "").lower()
+            if scope == "failsafe" and "failsafe" in tl:
+                continue
+            if scope == "preflight" and ("preflight fail" in tl or "prearm" in tl or "arming denied" in tl):
+                continue
+            if scope == "gps" and ("gps" in tl or "jamming" in tl):
+                continue
+            kept.append(a)
+        if len(kept) != len(self._backend_alerts):
+            self._backend_alerts = kept
+            self._sync_backend_alerts()
 
     def _drain_pending(self) -> None:
         with self._pending_lock:
@@ -398,6 +496,8 @@ class TelemetryController(QObject):
             if item[0] == "alert":
                 _, aid, lvl, msg, ttl_s = item
                 self._apply_backend_alert(aid, lvl, msg, ttl_s)
+            elif item[0] == "clear_scope":
+                self._apply_clear_scope(item[1])
             elif item[0] == "cmd":
                 _, cmd, res = item
                 self._apply_command(cmd, res)
@@ -425,20 +525,33 @@ class TelemetryController(QObject):
             self._muted[key] = time.monotonic() + self._MUTE_TTL
             self._sync_backend_alerts()
 
-    def _clear_resolved_backend_alerts(self) -> None:
-        f = self._frame
-        if not f.get("connected"):
-            self._backend_alerts = []
-            return
+    def _is_backend_alert_resolved(self, a: dict, f: dict) -> bool:
+        self._observe_fault_state(a)
+        t = a.get("text", "")
+        tl = t.lower()
+        faults: set[str] = a.get("faults") or set()
+
         ekf_fused = f.get("ekf_gps_fused")
         diff_m = f.get("ekf_gps_diff_m")
         rf_ok = bool(f.get("rangefinder_ok", False))
         rf_h_ok = f.get("rangefinder_health_ok")
         prearm_ok = f.get("prearm_ok")
         batt_h_ok = f.get("battery_health_ok")
+        gyro_ok = f.get("gyro_ok")
+        accel_ok = f.get("accel_ok")
+        mag_ok = f.get("mag_ok")
+        gps_h_ok = f.get("gps_health_ok")
+        flow_h_ok = f.get("flow_health_ok")
+        flow_q = int(f.get("flow_quality", -1) if f.get("flow_quality") is not None else -1)
+        rc_ok = f.get("rc_ok")
+        ekf_ok = f.get("ekf_ok")
+        local_pos_ok = bool(f.get("local_pos_ok", False))
+        ready = bool(f.get("ready", False))
+        health_reason = str(f.get("health_reason") or "").upper()
         failsafe_active = f.get("failsafe_active")
         sys_status = str(f.get("system_status") or "").upper()
         armed = bool(f.get("armed", False))
+        mode = str(f.get("mode") or "").upper()
         gps_fix = int(f.get("gps_fix") or 0)
         pct = float(f.get("battery_pct", -1.0) if f.get("battery_pct") is not None else -1.0)
         batt_v = float(f.get("battery_v", 0.0) if f.get("battery_v") is not None else 0.0)
@@ -448,40 +561,94 @@ class TelemetryController(QObject):
         rng_healthy = rf_ok or (rf_h_ok is True)
         batt_crit_ok = (pct >= crit) or (pct < 0 and (batt_v >= 6.0 or batt_h_ok is True))
         batt_warn_ok = (pct >= warn) or (pct < 0 and (batt_v >= 6.0 or batt_h_ok is True))
+        gps_healthy = gps_fix >= 3 and ekf_fused is not False and (diff_m is None or float(diff_m) < 15.0) and gps_h_ok is not False
+        is_rc_msg = bool(re.search(r"\brc\b", tl) or "manual control" in tl or "radio" in tl)
 
-        kept = []
-        for a in self._backend_alerts:
-            t = a.get("text", "")
-            tl = t.lower()
-            if ekf_fused is True and t.startswith("EKF2 rejected GPS"):
-                continue
-            if diff_m is not None and float(diff_m) < 15.0 and t.startswith("EKF vs Raw GPS diverged"):
-                continue
-            if (not armed or rf_ok) and t.startswith("LiDAR out of range"):
-                continue
-            if rng_healthy and any(k in tl for k in ("distance sensor", "rangefinder", "lidar", "rngfnd")):
-                continue
-            if (pct < 0 or pct >= crit) and t.startswith("LOW BATTERY ("):
-                continue
-            if batt_crit_ok and any(k in tl for k in ("critical battery", "battery failsafe", "no battery", "battery emergency")):
-                continue
-            if batt_warn_ok and any(k in tl for k in ("battery", "low voltage", "power module")):
-                continue
-            if (armed or prearm_ok is True) and ("preflight fail" in tl or "prearm" in tl):
-                continue
-            if (
-                failsafe_active is False
-                and sys_status not in ("CRITICAL", "EMERGENCY")
-                and batt_crit_ok
-                and "failsafe" in tl
-            ):
-                continue
-            if armed and t.startswith("AUTO DISARMED"):
-                continue
-            if (not armed or gps_fix >= 3) and t.startswith(("GPS lost in ", "Auto Hold fallback failed")):
-                continue
-            kept.append(a)
-        self._backend_alerts = kept
+        if ekf_fused is True and "ekf2 rejected gps" in tl:
+            return True
+        if "ekf vs raw gps diverged" in tl:
+            if (diff_m is not None and float(diff_m) < 15.0) or (diff_m is None and ekf_fused is True and gps_fix >= 3):
+                return True
+        if (not armed or rf_ok) and tl.startswith("lidar out of range"):
+            return True
+        if rng_healthy and any(k in tl for k in ("distance sensor", "rangefinder", "lidar", "rngfnd")):
+            return True
+        if (pct >= crit or (pct < 0 and (batt_v >= 6.0 or batt_h_ok is True))) and tl.startswith("low battery ("):
+            return True
+        if batt_crit_ok and any(k in tl for k in ("critical battery", "battery failsafe", "no battery", "battery emergency")):
+            return True
+        if batt_warn_ok and any(k in tl for k in ("battery", "low voltage", "power module")):
+            return True
+        if (not armed or gps_fix >= 3) and tl.startswith(("gps lost in ", "auto hold fallback failed")):
+            return True
+        if "jamming" in tl:
+            if armed or prearm_ok is True:
+                return True
+            if ("gps" in faults or "not_ready" in faults) and gps_healthy and ekf_fused is True and prearm_ok is not False and ready:
+                return True
+        if ("gps" in tl or "need 3d fix" in tl) and any(
+            k in tl for k in ("preflight", "prearm", "missing", "no gps", "no valid", "3d fix", "fix", "lost", "unhealthy")
+        ):
+            if gps_healthy:
+                return True
+        if any(k in tl for k in ("compass", "mag ", "mag0", "mag1", "magnet")):
+            if armed or prearm_ok is True or (mag_ok is True and ekf_ok is not False):
+                return True
+            if ("mag" in faults or "not_ready" in faults) and ready and health_reason == "OK" and mag_ok is not False and ekf_ok is not False:
+                return True
+        if "accel" in tl:
+            if armed or prearm_ok is True or accel_ok is True:
+                return True
+            if ("accel" in faults or "not_ready" in faults) and ready and health_reason == "OK" and accel_ok is not False:
+                return True
+        if "gyro" in tl:
+            if armed or prearm_ok is True or gyro_ok is True:
+                return True
+            if ("gyro" in faults or "not_ready" in faults) and ready and health_reason == "OK" and gyro_ok is not False:
+                return True
+        if "optical flow" in tl or "flow" in tl:
+            if armed or prearm_ok is True or flow_q > 0 or flow_h_ok is True:
+                return True
+        if any(k in tl for k in ("ekf", "estimator", "yaw estimate", "horizontal pos", "speed accuracy", "attitude failure", "no valid data")):
+            if armed or prearm_ok is True:
+                return True
+            if ekf_ok is True and local_pos_ok and ekf_fused is not False:
+                return True
+            if ("ekf" in faults or "not_ready" in faults) and ekf_ok is not False and local_pos_ok and ekf_fused is not False and prearm_ok is not False and ready:
+                return True
+        if is_rc_msg and rc_ok is True:
+            return True
+        if ("no connection to the gcs" in tl or "gcs link" in tl) and f.get("connected"):
+            return True
+        if "preflight fail" in tl or "prearm" in tl or "arming denied" in tl:
+            if armed or prearm_ok is True:
+                return True
+            if "not_ready" in faults and ready and health_reason == "OK" and prearm_ok is not False:
+                return True
+        if (
+            failsafe_active is False
+            and sys_status not in ("CRITICAL", "EMERGENCY")
+            and batt_crit_ok
+            and "failsafe" in tl
+            and not (is_rc_msg and rc_ok is not True)
+            and not ("gps" in tl and gps_fix < 3)
+        ):
+            return True
+        if "switching to return" in tl and (not armed or mode not in ("RTL", "RTGS")):
+            return True
+        if armed and tl.startswith("auto disarmed"):
+            return True
+        return False
+
+    def _clear_resolved_backend_alerts(self) -> None:
+        f = self._frame
+        if not f.get("connected"):
+            self._backend_alerts = []
+            return
+        self._backend_alerts = [
+            a for a in self._backend_alerts
+            if not self._is_backend_alert_resolved(a, f)
+        ]
 
     _DERIVED_COVERS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("ekf-gps-rej", ("EKF2 rejected GPS",)),
@@ -512,25 +679,27 @@ class TelemetryController(QObject):
                 if until > now and k in derived_ids
             }
 
-        covered_prefixes = tuple(
-            prefix
+        covered_prefixes: list[tuple[str, str]] = [
+            (prefix.lower(), did)
             for did, prefixes in self._DERIVED_COVERS
             if did in derived_ids
             for prefix in prefixes
-        )
+        ]
 
         visible_derived = [a for a in derived if a["id"] not in self._muted]
-        seen_texts = {a["text"] for a in visible_derived}
+        seen_texts = {a["text"].strip().lower() for a in visible_derived}
         visible_backend = []
-        superseded_keys: set[str] = set()
+        superseded_by: dict[str, str] = {}
         for a in self._backend_alerts:
             t = a["text"]
-            if covered_prefixes and t.startswith(covered_prefixes):
-                superseded_keys.add(str(a["id"]))
+            tl = t.lower()
+            covering_did = next((did for pfx, did in covered_prefixes if tl.startswith(pfx)), None)
+            if covering_did is not None:
+                superseded_by[str(a["id"])] = covering_did
                 continue
-            if t in seen_texts:
+            if tl in seen_texts:
                 continue
-            seen_texts.add(t)
+            seen_texts.add(tl)
             visible_backend.append({"id": a["id"], "level": a["level"], "text": t})
 
         alerts = visible_derived + visible_backend
@@ -538,41 +707,57 @@ class TelemetryController(QObject):
         self._alerts = alerts
 
         # Track active vs resolved/cleared transitions in chronological history
-        new_keys = {str(a["id"]) for a in alerts}
+        alerts_by_key = {str(a["id"]): a for a in alerts}
+        new_keys = set(alerts_by_key)
         hist_changed = False
         if new_keys != self._active_alert_keys:
             added = new_keys - self._active_alert_keys
             removed = self._active_alert_keys - new_keys
             now_str = time.strftime("%H:%M:%S")
+            coalesced_added: set[str] = set()
             if removed:
                 updated_hist = []
                 for item in self._history:
                     ak = item.get("alertKey")
                     if item.get("active") and ak in removed:
-                        item = dict(item)
-                        item["active"] = False
-                        item["resolvedTime"] = now_str
-                        if ak in self._dismissed_keys:
-                            item["resolved"] = False
-                            item["dismissed"] = True
-                            item["statusText"] = "CLEARED"
-                        elif ak in superseded_keys:
-                            item["resolved"] = False
-                            item["dismissed"] = False
-                            item["statusText"] = "ACTIVE IN HUD"
-                        elif not connected:
-                            item["resolved"] = False
-                            item["dismissed"] = False
-                            item["statusText"] = "LINK LOST"
-                        elif ak in self._expired_keys:
-                            item["resolved"] = False
-                            item["dismissed"] = False
-                            item["statusText"] = "EXPIRED"
+                        target_did = superseded_by.get(ak)
+                        if target_did and target_did in added and target_did not in coalesced_added:
+                            # Upgrade the active backend entry in-place into the derived HUD alert
+                            # instead of leaving an "ACTIVE IN HUD" duplicate row in history.
+                            da = alerts_by_key[target_did]
+                            lvl = da.get("level", "warn")
+                            item = dict(item)
+                            item["alertKey"] = target_did
+                            item["text"] = da["text"]
+                            item["level"] = lvl
+                            item["kind"] = "error" if lvl == "danger" else "warning"
+                            coalesced_added.add(target_did)
+                            hist_changed = True
                         else:
-                            item["resolved"] = True
-                            item["dismissed"] = False
-                            item["statusText"] = "FIXED"
-                        hist_changed = True
+                            item = dict(item)
+                            item["active"] = False
+                            item["resolvedTime"] = now_str
+                            if ak in self._dismissed_keys:
+                                item["resolved"] = False
+                                item["dismissed"] = True
+                                item["statusText"] = "CLEARED"
+                            elif ak in superseded_by:
+                                item["resolved"] = False
+                                item["dismissed"] = False
+                                item["statusText"] = "ACTIVE IN HUD"
+                            elif not connected:
+                                item["resolved"] = False
+                                item["dismissed"] = False
+                                item["statusText"] = "LINK LOST"
+                            elif ak in self._expired_keys:
+                                item["resolved"] = False
+                                item["dismissed"] = False
+                                item["statusText"] = "EXPIRED"
+                            else:
+                                item["resolved"] = True
+                                item["dismissed"] = False
+                                item["statusText"] = "FIXED"
+                            hist_changed = True
                     updated_hist.append(item)
                 self._history = updated_hist
                 self._dismissed_keys.difference_update(removed)
@@ -580,7 +765,7 @@ class TelemetryController(QObject):
             if added:
                 for a in alerts:
                     ak = str(a["id"])
-                    if ak not in added:
+                    if ak not in added or ak in coalesced_added:
                         continue
                     self._history_seq += 1
                     lvl = a.get("level", "warn")
@@ -600,6 +785,23 @@ class TelemetryController(QObject):
                     self._history = [entry] + self._history[: self.MAX_HISTORY - 1]
                     hist_changed = True
             self._active_alert_keys = new_keys
+        elif alerts_changed:
+            # Keep active history text/level in sync when an alert updates in place
+            updated_hist = []
+            for item in self._history:
+                ak = item.get("alertKey")
+                if item.get("active") and ak in alerts_by_key:
+                    cur = alerts_by_key[ak]
+                    lvl = cur.get("level", "warn")
+                    if item.get("text") != cur["text"] or item.get("level") != lvl:
+                        item = dict(item)
+                        item["text"] = cur["text"]
+                        item["level"] = lvl
+                        item["kind"] = "error" if lvl == "danger" else "warning"
+                        hist_changed = True
+                updated_hist.append(item)
+            if hist_changed:
+                self._history = updated_hist
 
         if alerts_changed:
             self.alertsChanged.emit()
